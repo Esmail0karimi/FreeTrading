@@ -1,49 +1,16 @@
 import type { Bar, Ticker } from '../types';
 import { intervalMs } from '../types';
-
-/**
- * Market data feed backed by Binance public market-data endpoints (no API key, CORS enabled).
- * Falls back to a deterministic offline demo feed when Binance is unreachable.
- */
-
-const REST_HOSTS = ['https://data-api.binance.vision', 'https://api.binance.com', 'https://api1.binance.com'];
-const WS_HOSTS = ['wss://data-stream.binance.vision/stream', 'wss://stream.binance.com:9443/stream'];
+import { BinanceExchange } from './binance';
+import { OkxExchange } from './okx';
+import { parseSym, splitPair, symId, type BarListener, type Exchange, type ExchangeId, type TickerListener } from './exchange';
 
 export type FeedMode = 'live' | 'demo';
+export type { ExchangeId };
 
-export interface BarListener {
-  (bar: Bar, closed: boolean): void;
-}
-export interface TickerListener {
-  (t: Ticker): void;
-}
-
-async function fetchJson<T>(path: string, timeoutMs = 8000): Promise<T> {
-  let lastErr: unknown;
-  for (const host of REST_HOSTS) {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
-    try {
-      const r = await fetch(host + path, { signal: ctrl.signal });
-      if (!r.ok) throw new Error(`HTTP ${r.status}`);
-      const j = (await r.json()) as T;
-      // remember the working host first
-      const i = REST_HOSTS.indexOf(host);
-      if (i > 0) REST_HOSTS.unshift(...REST_HOSTS.splice(i, 1));
-      return j;
-    } catch (e) {
-      lastErr = e;
-    } finally {
-      clearTimeout(timer);
-    }
-  }
-  throw lastErr;
-}
-
-type RawKline = [number, string, string, string, string, string, ...unknown[]];
-
-function parseKline(k: RawKline): Bar {
-  return { time: k[0], open: +k[1], high: +k[2], low: +k[3], close: +k[4], volume: +k[5] };
+export interface FeedTicker extends Ticker {
+  /** canonical id "EX:SYMBOL" */
+  id: string;
+  ex: ExchangeId;
 }
 
 /* ------------------------------------------------------------------ demo feed */
@@ -63,28 +30,52 @@ function rng(seed: number) {
 }
 
 const DEMO_BASE: Record<string, number> = {
-  BTCUSDT: 60000, ETHUSDT: 3000, BNBUSDT: 550, SOLUSDT: 150, XRPUSDT: 0.55, ADAUSDT: 0.45,
-  DOGEUSDT: 0.12, AVAXUSDT: 30, DOTUSDT: 6, LINKUSDT: 14, TRXUSDT: 0.12, LTCUSDT: 80,
-  MATICUSDT: 0.7, TONUSDT: 6, SHIBUSDT: 0.00002, ATOMUSDT: 8, NEARUSDT: 5, UNIUSDT: 8,
+  BTC: 60000, ETH: 3000, BNB: 550, SOL: 150, XRP: 0.55, ADA: 0.45, DOGE: 0.12, AVAX: 30, DOT: 6,
+  LINK: 14, TRX: 0.12, LTC: 80, TON: 6, SHIB: 0.00002, ATOM: 8, NEAR: 5, UNI: 8, OP: 2, ARB: 1.1, APT: 9,
 };
 
-export function demoBars(symbol: string, interval: string, count: number, endTime = Date.now()): Bar[] {
+export function demoBars(id: string, interval: string, count: number, endTime = Date.now()): Bar[] {
   const step = intervalMs(interval);
   const last = Math.floor(endTime / step) * step;
-  const rand = rng(hashStr(symbol + interval));
-  let price = DEMO_BASE[symbol] ?? 10 + (hashStr(symbol) % 500);
+  const { sym } = parseSym(id);
+  const { base } = splitPair(sym);
+  const rand = rng(hashStr(base + interval));
+  let price = DEMO_BASE[base] ?? 1 + (hashStr(base) % 400);
   const vol = Math.min(0.05, 0.002 * Math.sqrt(step / 60000));
   const bars: Bar[] = [];
   for (let i = count - 1; i >= 0; i--) {
     const open = price;
-    const drift = (rand() - 0.495) * vol * 2;
-    const close = Math.max(open * (1 + drift), 1e-8);
-    const high = Math.max(open, close) * (1 + rand() * vol);
-    const low = Math.min(open, close) * (1 - rand() * vol);
-    bars.push({ time: last - i * step, open, high, low, close, volume: (500 + rand() * 1500) * (60000 / Math.max(price, 1e-6)) ** 0.3 });
+    const close = Math.max(open * (1 + (rand() - 0.495) * vol * 2), 1e-9);
+    bars.push({
+      time: last - i * step,
+      open,
+      high: Math.max(open, close) * (1 + rand() * vol),
+      low: Math.min(open, close) * (1 - rand() * vol),
+      close,
+      volume: (500 + rand() * 1500) * Math.pow(60000 / Math.max(price, 1e-6), 0.3),
+    });
     price = close;
   }
   return bars;
+}
+
+function demoTickerList(): FeedTicker[] {
+  const out: FeedTicker[] = [];
+  for (const ex of ['BINANCE', 'OKX'] as ExchangeId[]) {
+    for (const base of Object.keys(DEMO_BASE)) {
+      const sym = ex === 'OKX' ? `${base}-USDT` : `${base}USDT`;
+      const id = symId(ex, sym);
+      const bars = demoBars(id, '1h', 25);
+      const first = bars[0].open;
+      const last = bars[bars.length - 1].close * (ex === 'OKX' ? 1.0004 : 1);
+      out.push({
+        id, ex, symbol: sym, last, change: last - first, changePct: ((last - first) / first) * 100,
+        high: Math.max(...bars.map((b) => b.high)), low: Math.min(...bars.map((b) => b.low)),
+        volume: bars.reduce((a, b) => a + b.volume, 0), quoteVolume: bars.reduce((a, b) => a + b.volume * b.close, 0),
+      });
+    }
+  }
+  return out;
 }
 
 /* ------------------------------------------------------------------ feed */
@@ -92,237 +83,157 @@ export function demoBars(symbol: string, interval: string, count: number, endTim
 export class MarketFeed {
   mode: FeedMode = 'live';
   onModeChange: (m: FeedMode) => void = () => {};
+  onStateChange: () => void = () => {};
 
-  private ws: WebSocket | null = null;
-  private wsHostIdx = 0;
-  private streams = new Set<string>();
-  private barListeners = new Map<string, Set<BarListener>>();
-  private tickerListeners = new Map<string, Set<TickerListener>>();
-  private reconnectTimer: number | null = null;
+  private exchanges: Record<ExchangeId, Exchange> = {
+    BINANCE: new BinanceExchange(),
+    OKX: new OkxExchange(),
+  };
   private demoTimer: number | null = null;
-  private demoState = new Map<string, Bar>();
-  private reqId = 1;
-  private failures = 0;
+  private demoBarsState = new Map<string, { bar: Bar; interval: string; cbs: Set<BarListener> }>();
+  private demoTickCbs = new Map<string, Set<TickerListener>>();
+  private failures = new Map<ExchangeId, number>();
 
   constructor() {
-    this.connect();
+    for (const ex of Object.values(this.exchanges)) ex.onStateChange = () => this.onStateChange();
+  }
+
+  exchange(id: ExchangeId): Exchange {
+    return this.exchanges[id];
+  }
+
+  exchangeList(): Exchange[] {
+    return [this.exchanges.BINANCE, this.exchanges.OKX];
   }
 
   setMode(m: FeedMode) {
     if (this.mode === m) return;
     this.mode = m;
-    if (m === 'demo') {
-      this.ws?.close();
-      this.ws = null;
-      this.startDemoTimer();
-    } else {
-      this.stopDemoTimer();
-      this.connect();
-    }
+    if (m === 'demo') this.startDemo();
+    else this.stopDemo();
     this.onModeChange(m);
+  }
+
+  supports(id: string, interval: string): boolean {
+    return this.exchanges[parseSym(id).ex].supports(interval);
   }
 
   /* ---------- history ---------- */
 
-  async history(symbol: string, interval: string, limit = 1000, endTime?: number): Promise<Bar[]> {
-    if (this.mode === 'demo') return demoBars(symbol, interval, limit, endTime ?? Date.now());
-    const q = `/api/v3/klines?symbol=${symbol}&interval=${interval}&limit=${Math.min(limit, 1000)}` + (endTime ? `&endTime=${endTime}` : '');
+  async history(id: string, interval: string, limit = 1000, endTime?: number): Promise<Bar[]> {
+    if (this.mode === 'demo') return demoBars(id, interval, Math.min(limit, 1000), endTime ?? Date.now());
+    const { ex, sym } = parseSym(id);
     try {
-      const raw = await fetchJson<RawKline[]>(q);
-      return raw.map(parseKline);
+      const bars = await this.exchanges[ex].history(sym, interval, limit, endTime);
+      this.failures.set(ex, 0);
+      return bars;
     } catch (e) {
-      console.warn('Binance history failed, switching to demo feed', e);
-      this.setMode('demo');
-      return demoBars(symbol, interval, limit, endTime ?? Date.now());
+      const f = (this.failures.get(ex) ?? 0) + 1;
+      this.failures.set(ex, f);
+      console.warn(`${ex} history failed`, e);
+      if (f >= 2) {
+        this.setMode('demo');
+        return demoBars(id, interval, Math.min(limit, 1000), endTime ?? Date.now());
+      }
+      return [];
     }
   }
 
-  async tickers(): Promise<Ticker[]> {
-    if (this.mode === 'demo') return demoTickers();
-    try {
-      const raw = await fetchJson<any[]>('/api/v3/ticker/24hr', 12000);
-      return raw
-        .filter((t) => /USDT$|FDUSD$|BTC$|ETH$/.test(t.symbol) && +t.quoteVolume > 0)
-        .map((t) => ({
-          symbol: t.symbol,
-          last: +t.lastPrice,
-          change: +t.priceChange,
-          changePct: +t.priceChangePercent,
-          high: +t.highPrice,
-          low: +t.lowPrice,
-          volume: +t.volume,
-          quoteVolume: +t.quoteVolume,
-        }));
-    } catch {
-      return demoTickers();
+  async tickers(): Promise<FeedTicker[]> {
+    if (this.mode === 'demo') return demoTickerList();
+    const results = await Promise.allSettled(this.exchangeList().map((ex) => ex.tickers().then((ts) => ({ ex: ex.id, ts }))));
+    const out: FeedTicker[] = [];
+    let ok = 0;
+    for (const r of results) {
+      if (r.status !== 'fulfilled') continue;
+      ok++;
+      for (const t of r.value.ts) out.push({ ...t, ex: r.value.ex, id: symId(r.value.ex, t.symbol) });
     }
+    if (!ok) return demoTickerList();
+    return out;
   }
 
   /* ---------- realtime ---------- */
 
-  subscribeBars(symbol: string, interval: string, cb: BarListener): () => void {
-    const key = `${symbol.toLowerCase()}@kline_${interval}`;
-    return this.addListener(this.barListeners, key, cb);
+  subscribeBars(id: string, interval: string, cb: BarListener): () => void {
+    if (this.mode === 'demo') return this.demoSubBars(id, interval, cb);
+    const { ex, sym } = parseSym(id);
+    return this.exchanges[ex].subscribeBars(sym, interval, cb);
   }
 
-  subscribeTicker(symbol: string, cb: TickerListener): () => void {
-    const key = `${symbol.toLowerCase()}@ticker`;
-    return this.addListener(this.tickerListeners, key, cb);
-  }
-
-  private addListener<T>(map: Map<string, Set<T>>, key: string, cb: T): () => void {
-    let set = map.get(key);
-    if (!set) {
-      set = new Set();
-      map.set(key, set);
-      this.streams.add(key);
-      this.send('SUBSCRIBE', [key]);
-    }
-    set.add(cb);
-    return () => {
-      const s = map.get(key);
-      if (!s) return;
-      s.delete(cb);
-      if (s.size === 0) {
-        map.delete(key);
-        this.streams.delete(key);
-        this.send('UNSUBSCRIBE', [key]);
-        this.demoState.delete(key);
-      }
-    };
-  }
-
-  private send(method: string, params: string[]) {
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-      this.ws.send(JSON.stringify({ method, params, id: this.reqId++ }));
-    }
-  }
-
-  private connect() {
-    if (this.mode !== 'live') return;
-    if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) return;
-    const url = WS_HOSTS[this.wsHostIdx % WS_HOSTS.length];
-    let ws: WebSocket;
-    try {
-      ws = new WebSocket(url);
-    } catch {
-      this.scheduleReconnect();
-      return;
-    }
-    this.ws = ws;
-    const openTimer = setTimeout(() => ws.readyState !== WebSocket.OPEN && ws.close(), 8000);
-    ws.onopen = () => {
-      clearTimeout(openTimer);
-      this.failures = 0;
-      if (this.streams.size) this.send('SUBSCRIBE', [...this.streams]);
-    };
-    ws.onmessage = (ev) => this.onMessage(ev.data as string);
-    ws.onclose = () => {
-      clearTimeout(openTimer);
-      if (this.ws === ws) this.ws = null;
-      this.failures++;
-      this.wsHostIdx++;
-      if (this.failures >= 4 && this.mode === 'live') {
-        console.warn('Realtime stream unreachable, switching to demo feed');
-        this.setMode('demo');
-        return;
-      }
-      this.scheduleReconnect();
-    };
-    ws.onerror = () => ws.close();
-  }
-
-  private scheduleReconnect() {
-    if (this.reconnectTimer !== null || this.mode !== 'live') return;
-    this.reconnectTimer = window.setTimeout(() => {
-      this.reconnectTimer = null;
-      this.connect();
-    }, Math.min(1000 * 2 ** this.failures, 15000));
-  }
-
-  private onMessage(data: string) {
-    let msg: any;
-    try {
-      msg = JSON.parse(data);
-    } catch {
-      return;
-    }
-    if (!msg.stream || !msg.data) return;
-    const d = msg.data;
-    if (d.e === 'kline') {
-      const k = d.k;
-      const bar: Bar = { time: k.t, open: +k.o, high: +k.h, low: +k.l, close: +k.c, volume: +k.v };
-      this.barListeners.get(msg.stream)?.forEach((cb) => cb(bar, !!k.x));
-    } else if (d.e === '24hrTicker') {
-      const t: Ticker = {
-        symbol: d.s, last: +d.c, change: +d.p, changePct: +d.P, high: +d.h, low: +d.l, volume: +d.v, quoteVolume: +d.q,
-      };
-      this.tickerListeners.get(msg.stream)?.forEach((cb) => cb(t));
-    }
+  subscribeTicker(id: string, cb: TickerListener): () => void {
+    if (this.mode === 'demo') return this.demoSubTicker(id, cb);
+    const { ex, sym } = parseSym(id);
+    return this.exchanges[ex].subscribeTicker(sym, cb);
   }
 
   /* ---------- demo realtime ---------- */
 
-  private startDemoTimer() {
+  private startDemo() {
     if (this.demoTimer !== null) return;
     this.demoTimer = window.setInterval(() => this.demoTick(), 1000);
   }
-  private stopDemoTimer() {
+  private stopDemo() {
     if (this.demoTimer !== null) clearInterval(this.demoTimer);
     this.demoTimer = null;
+    this.demoBarsState.clear();
+    this.demoTickCbs.clear();
+  }
+
+  private demoSubBars(id: string, interval: string, cb: BarListener): () => void {
+    const key = id + '|' + interval;
+    let st = this.demoBarsState.get(key);
+    if (!st) {
+      st = { bar: { ...demoBars(id, interval, 1)[0] }, interval, cbs: new Set() };
+      this.demoBarsState.set(key, st);
+    }
+    st.cbs.add(cb);
+    this.startDemo();
+    return () => {
+      st!.cbs.delete(cb);
+      if (!st!.cbs.size) this.demoBarsState.delete(key);
+    };
+  }
+
+  private demoSubTicker(id: string, cb: TickerListener): () => void {
+    let set = this.demoTickCbs.get(id);
+    if (!set) {
+      set = new Set();
+      this.demoTickCbs.set(id, set);
+    }
+    set.add(cb);
+    this.startDemo();
+    return () => {
+      set!.delete(cb);
+      if (!set!.size) this.demoTickCbs.delete(id);
+    };
   }
 
   private demoTick() {
     const now = Date.now();
-    for (const [key, set] of this.barListeners) {
-      const [sym, rest] = key.split('@kline_');
-      const symbol = sym.toUpperCase();
-      const step = intervalMs(rest);
-      let bar = this.demoState.get(key);
+    for (const [, st] of this.demoBarsState) {
+      const step = intervalMs(st.interval);
       const t0 = Math.floor(now / step) * step;
-      if (!bar) {
-        const hist = demoBars(symbol, rest, 1, now);
-        bar = { ...hist[0] };
+      if (st.bar.time < t0) {
+        st.cbs.forEach((cb) => cb({ ...st.bar }, true));
+        st.bar = { time: t0, open: st.bar.close, high: st.bar.close, low: st.bar.close, close: st.bar.close, volume: 0 };
       }
-      let closed = false;
-      if (bar.time < t0) {
-        closed = true;
-        set.forEach((cb) => cb({ ...bar! }, true));
-        bar = { time: t0, open: bar.close, high: bar.close, low: bar.close, close: bar.close, volume: 0 };
-      }
-      const c = bar.close * (1 + (Math.random() - 0.5) * 0.0015);
-      bar.close = c;
-      bar.high = Math.max(bar.high, c);
-      bar.low = Math.min(bar.low, c);
-      bar.volume += Math.random() * 5;
-      this.demoState.set(key, bar);
-      if (!closed || true) set.forEach((cb) => cb({ ...bar! }, false));
+      const c = st.bar.close * (1 + (Math.random() - 0.5) * 0.0015);
+      st.bar.close = c;
+      st.bar.high = Math.max(st.bar.high, c);
+      st.bar.low = Math.min(st.bar.low, c);
+      st.bar.volume += Math.random() * 5;
+      st.cbs.forEach((cb) => cb({ ...st.bar }, false));
     }
-    for (const [key, set] of this.tickerListeners) {
-      const symbol = key.split('@')[0].toUpperCase();
-      const base = demoTickers().find((t) => t.symbol === symbol);
-      if (!base) continue;
-      const kb = [...this.demoState.entries()].find(([k]) => k.startsWith(symbol.toLowerCase() + '@'));
-      const last = kb ? kb[1].close : base.last * (1 + (Math.random() - 0.5) * 0.001);
-      set.forEach((cb) => cb({ ...base, last, change: last - base.last / (1 + base.changePct / 100), changePct: base.changePct }));
+    if (this.demoTickCbs.size) {
+      const all = demoTickerList();
+      for (const [id, set] of this.demoTickCbs) {
+        const base = all.find((t) => t.id === id);
+        if (!base) continue;
+        const kb = [...this.demoBarsState.entries()].find(([k]) => k.startsWith(id + '|'));
+        const last = kb ? kb[1].bar.close : base.last * (1 + (Math.random() - 0.5) * 0.001);
+        set.forEach((cb) => cb({ ...base, last }));
+      }
     }
   }
-}
-
-function demoTickers(): Ticker[] {
-  return Object.keys(DEMO_BASE).map((symbol) => {
-    const bars = demoBars(symbol, '1h', 25);
-    const first = bars[0].open;
-    const last = bars[bars.length - 1].close;
-    return {
-      symbol,
-      last,
-      change: last - first,
-      changePct: ((last - first) / first) * 100,
-      high: Math.max(...bars.map((b) => b.high)),
-      low: Math.min(...bars.map((b) => b.low)),
-      volume: bars.reduce((a, b) => a + b.volume, 0),
-      quoteVolume: bars.reduce((a, b) => a + b.volume * b.close, 0),
-    };
-  });
 }

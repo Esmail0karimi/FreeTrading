@@ -52,6 +52,12 @@ export const ICONS: Record<string, string> = {
   star: svg('<path d="m14 4 3 6.3 6.9.9-5 4.8 1.2 6.9L14 19.6 7.9 22.9 9.1 16l-5-4.8 6.9-.9z"/>'),
   starFill: svg('<path d="m14 4 3 6.3 6.9.9-5 4.8 1.2 6.9L14 19.6 7.9 22.9 9.1 16l-5-4.8 6.9-.9z" fill="currentColor"/>'),
   chevron: svg('<path d="m10 12 4 4 4-4"/>', 18),
+  folder: svg('<path d="M4 8a2 2 0 0 1 2-2h4l2 3h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/>'),
+  grip: svg('<path d="M11 7h2M11 13h2M11 19h2M17 7h2M17 13h2M17 19h2M5 7h2M5 13h2M5 19h2"/>'),
+  copy: svg('<rect x="9" y="9" width="14" height="14" rx="2"/><path d="M19 9V7a2 2 0 0 0-2-2H7a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h2"/>'),
+  edit: svg('<path d="M17 5l6 6-11 11H6v-6z"/><path d="M14 8l6 6"/>'),
+  palette: svg('<path d="M14 4a10 10 0 1 0 0 20 2.5 2.5 0 0 0 0-5 5 5 0 0 1 0-10 10 10 0 0 0 0-5z"/><circle cx="10" cy="10" r="1.4"/><circle cx="18" cy="11" r="1.4"/>'),
+  bellPlus: svg('<path d="M14 4a6 6 0 0 0-6 6v5l-2 3h16l-2-3v-5a6 6 0 0 0-6-6zM12 21a2 2 0 0 0 4 0"/><path d="M20 3v6M17 6h6" stroke-width="1.6"/>'),
 };
 
 export function icon(name: string): string {

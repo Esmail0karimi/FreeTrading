@@ -1,89 +1,134 @@
-import { Chart, DARK_THEME, LIGHT_THEME, type ChartState } from './engine/chart';
+import { Chart, DARK_THEME, LIGHT_THEME, type AlertLine, type ChartState, type ContextInfo } from './engine/chart';
 import { INDICATORS, indicatorDef } from './engine/indicators';
-import { TOOL_NAMES, type ToolId } from './engine/drawings';
-import { MarketFeed } from './data/feed';
-import { INTERVALS, intervalLabel, intervalMs, type ChartType, type Ticker } from './types';
+import { TOOL_NAMES, type Drawing, type ToolId } from './engine/drawings';
+import { MarketFeed, type FeedTicker } from './data/feed';
+import { pairLabel, parseSym, symId } from './data/exchange';
+import { INTERVALS, intervalLabel, intervalMs, type ChartType } from './types';
 import { icon } from './ui/icons';
-import { closeMenu, fmtPct, fmtPrice, h, openMenu, openModal, splitSymbol, symbolBadge, toast, type MenuItem } from './ui/dom';
-
-/* ------------------------------------------------------------------ persisted state */
+import { closeMenu, exBadge, fmtPct, fmtPrice, h, openContextMenu, openMenu, openModal, toast, type MenuItem } from './ui/dom';
+import { openChartSettings, openIndicatorSettings } from './ui/settings';
+import { COND_LABEL, openAlertDialog, type Alert, type AlertDefaults } from './ui/alerts';
+import { isSection, renderWatchlistPanel, SECTION, updateWatchRow, type Watchlist, type WatchlistHost } from './ui/watchlist';
+import { openSymbolSearch } from './ui/search';
+import { notify, playSound } from './ui/sound';
 
 interface AppState {
   symbol: string;
   interval: string;
   chartType: ChartType;
   theme: 'dark' | 'light';
-  watchlist: string[];
+  watchlists: Watchlist[];
+  activeList: string;
   favorites: string[];
   showVolume: boolean;
   logScale: boolean;
   rightPanel: boolean;
-  charts: Record<string, ChartState>; // per symbol
+  panelWidth: number;
+  charts: Record<string, ChartState>;
   layouts: Record<string, { symbol: string; interval: string; chartType: ChartType; state: ChartState }>;
   alerts: Alert[];
+  alertDefaults: AlertDefaults;
 }
 
-interface Alert {
-  id: string;
-  symbol: string;
-  price: number;
-  cond: 'above' | 'below';
-  active: boolean;
-  created: number;
-}
+const DEFAULT_LISTS: Watchlist[] = [
+  {
+    id: 'main',
+    name: 'My list',
+    items: [
+      SECTION + 'Majors', 'BINANCE:BTCUSDT', 'BINANCE:ETHUSDT', 'OKX:BTC-USDT', 'OKX:ETH-USDT',
+      SECTION + 'Altcoins', 'BINANCE:SOLUSDT', 'BINANCE:BNBUSDT', 'BINANCE:XRPUSDT', 'BINANCE:ADAUSDT', 'OKX:SOL-USDT',
+    ],
+  },
+];
 
-const DEFAULT_WATCH = ['BTCUSDT', 'ETHUSDT', 'BNBUSDT', 'SOLUSDT', 'XRPUSDT', 'ADAUSDT', 'DOGEUSDT', 'AVAXUSDT', 'LINKUSDT', 'TONUSDT', 'LTCUSDT', 'DOTUSDT'];
 const STORE_KEY = 'ft.state';
 
 function loadState(): AppState {
   const def: AppState = {
-    symbol: 'BTCUSDT', interval: '1h', chartType: 'candles', theme: 'dark', watchlist: DEFAULT_WATCH,
-    favorites: ['1m', '5m', '15m', '1h', '4h', '1d', '1w'], showVolume: true, logScale: false, rightPanel: true,
-    charts: {}, layouts: {}, alerts: [],
+    symbol: 'BINANCE:BTCUSDT', interval: '1h', chartType: 'candles', theme: 'dark',
+    watchlists: JSON.parse(JSON.stringify(DEFAULT_LISTS)), activeList: 'main',
+    favorites: ['1m', '5m', '15m', '1h', '4h', '1d', '1w'], showVolume: true, logScale: false,
+    rightPanel: true, panelWidth: 300, charts: {}, layouts: {}, alerts: [],
+    alertDefaults: { sound: 'chime', volume: 0.6, repeat: 1, notify: true, popup: true },
   };
+  let st = def;
   try {
-    const s = JSON.parse(localStorage.getItem(STORE_KEY) || '{}');
-    const st = { ...def, ...s };
-    const q = new URLSearchParams(location.search);
-    if (q.get('symbol')) st.symbol = q.get('symbol')!.toUpperCase().replace(/[^A-Z0-9]/g, '');
-    if (q.get('interval') && INTERVALS.some((i) => i.value === q.get('interval'))) st.interval = q.get('interval')!;
-    return st;
+    const raw = JSON.parse(localStorage.getItem(STORE_KEY) || '{}');
+    st = { ...def, ...raw, alertDefaults: { ...def.alertDefaults, ...(raw.alertDefaults ?? {}) } };
+    // migrate v1 (plain symbol + single watchlist)
+    if (!st.watchlists?.length) {
+      const old: string[] = raw.watchlist ?? [];
+      st.watchlists = [{ id: 'main', name: 'My list', items: old.map((s) => (s.includes(':') ? s : symId('BINANCE', s))) }];
+      st.activeList = 'main';
+    }
+    if (st.symbol && !st.symbol.includes(':')) st.symbol = symId('BINANCE', st.symbol);
+    if (st.charts) {
+      const fixed: Record<string, ChartState> = {};
+      for (const [k, v] of Object.entries(st.charts)) fixed[k === '*' || k.includes(':') ? k : symId('BINANCE', k)] = v as ChartState;
+      st.charts = fixed;
+    }
+    st.alerts = (st.alerts ?? []).map((a: any) => ({
+      ...a,
+      symbol: a.symbol?.includes(':') ? a.symbol : symId('BINANCE', a.symbol ?? 'BTCUSDT'),
+      message: a.message ?? '', sound: a.sound ?? 'chime', volume: a.volume ?? 0.6, repeat: a.repeat ?? 1,
+      notify: a.notify ?? true, popup: a.popup ?? true, once: a.once ?? true,
+    }));
   } catch {
-    return def;
+    /* defaults */
   }
+  const q = new URLSearchParams(location.search);
+  const qs = q.get('symbol');
+  if (qs) st.symbol = qs.includes(':') ? qs.toUpperCase() : symId('BINANCE', qs.toUpperCase());
+  const qi = q.get('interval');
+  if (qi && INTERVALS.some((i) => i.value === qi)) st.interval = qi;
+  return st;
 }
-
-/* ------------------------------------------------------------------ app */
 
 export class App {
   private st = loadState();
   private feed = new MarketFeed();
   private chart!: Chart;
-  private tickers = new Map<string, Ticker>();
-  private allSymbols: Ticker[] = [];
+  private tickers = new Map<string, FeedTicker>();
+  private allSymbols: FeedTicker[] = [];
   private unsubBars: (() => void) | null = null;
   private unsubTickers: (() => void)[] = [];
   private loadSeq = 0;
   private saveTimer: number | null = null;
+  private lastPrices = new Map<string, number>();
+  private wlBody: HTMLElement | undefined;
 
-  // dom refs
   private el = {} as Record<string, HTMLElement>;
-  private toolButtons = new Map<string, HTMLElement>();
 
   constructor(private root: HTMLElement) {
     this.buildShell();
     this.chart = new Chart(this.el.chart);
     this.chart.onChange = () => this.persistChart();
     this.chart.onToolReset = () => this.setActiveTool('cursor');
-    this.chart.onIndicatorAction = (uid, act) => this.indicatorAction(uid, act);
+    this.chart.onIndicatorAction = (uid, act) =>
+      act === 'remove' ? this.chart.removeIndicator(uid) : act === 'hide' ? this.chart.toggleIndicator(uid) : openIndicatorSettings(this.chart, uid);
     this.chart.onSelectionChange = (d) => this.renderDrawingBar(d);
     this.chart.onNeedHistory = (t) => this.loadOlder(t);
-    this.feed.onModeChange = (m) => {
+    this.chart.onAddAlert = (price) => this.createAlert(price);
+    this.chart.onMoveAlert = (id, price) => {
+      const a = this.st.alerts.find((x) => x.id === id);
+      if (!a) return;
+      a.price = price;
+      a.active = true;
+      a.triggeredAt = undefined;
+      this.save();
+      this.syncAlertLines();
+      if (this.rightTab === 'alerts') this.buildRightPanel();
+    };
+    this.chart.onContext = (info) => this.openChartContext(info);
+    this.feed.onModeChange = () => {
       this.renderFeedBadge();
-      if (m === 'demo') toast('Live data unreachable – switched to offline demo data');
+      toast(this.feed.mode === 'demo' ? 'Live data unreachable – switched to offline demo data' : 'Live data enabled');
       this.loadSymbol(false);
       this.subscribeWatchlist();
+      this.refreshTickers();
     };
+    this.feed.onStateChange = () => this.renderFeedBadge();
+
     this.applyTheme();
     this.chart.setVolumeVisible(this.st.showVolume);
     this.chart.setLogScale(this.st.logScale);
@@ -100,21 +145,52 @@ export class App {
   private buildShell() {
     const header = h('div', { class: 'header' });
     const left = h('div', { class: 'left-toolbar' });
-    const chartArea = h('div', { class: 'chart-area' });
     const chartEl = h('div', { class: 'chart-host' });
     const drawingBar = h('div', { class: 'drawing-bar hidden' });
-    chartArea.append(chartEl, drawingBar);
+    const chartArea = h('div', { class: 'chart-area' }, chartEl, drawingBar);
+    const resizer = h('div', { class: 'panel-resizer' });
     const right = h('div', { class: 'right-panel' });
     const rightBar = h('div', { class: 'right-bar' });
     const bottom = h('div', { class: 'bottom-bar' });
-    const layout = h('div', { class: 'layout' }, header, h('div', { class: 'main-row' }, left, h('div', { class: 'center-col' }, chartArea, bottom), right, rightBar));
-    this.root.append(layout);
-    Object.assign(this.el, { header, left, chartArea, chart: chartEl, drawingBar, right, rightBar, bottom });
+    this.root.append(h('div', { class: 'layout' }, header, h('div', { class: 'main-row' }, left, h('div', { class: 'center-col' }, chartArea, bottom), resizer, right, rightBar)));
+    Object.assign(this.el, { header, left, chartArea, chart: chartEl, drawingBar, right, rightBar, bottom, resizer });
+    right.style.width = this.st.panelWidth + 'px';
+    this.bindPanelResize();
     this.buildHeader();
     this.buildLeftToolbar();
     this.buildRightBar();
     this.buildRightPanel();
     this.buildBottomBar();
+  }
+
+  private bindPanelResize() {
+    const r = this.el.resizer;
+    let startX = 0;
+    let startW = 0;
+    const move = (e: PointerEvent) => {
+      const w = Math.max(200, Math.min(640, startW + (startX - e.clientX)));
+      this.st.panelWidth = w;
+      this.el.right.style.width = w + 'px';
+    };
+    const up = () => {
+      document.removeEventListener('pointermove', move);
+      document.removeEventListener('pointerup', up);
+      document.body.classList.remove('resizing');
+      this.save();
+    };
+    r.addEventListener('pointerdown', (e) => {
+      if (!this.st.rightPanel) return;
+      startX = e.clientX;
+      startW = this.el.right.getBoundingClientRect().width;
+      document.body.classList.add('resizing');
+      document.addEventListener('pointermove', move);
+      document.addEventListener('pointerup', up);
+    });
+    r.addEventListener('dblclick', () => {
+      this.st.panelWidth = 300;
+      this.el.right.style.width = '300px';
+      this.save();
+    });
   }
 
   /* ---------- header ---------- */
@@ -123,39 +199,33 @@ export class App {
     const hd = this.el.header;
     hd.innerHTML = '';
     const logo = h('div', { class: 'logo', title: 'FreeTrading', html: `<svg viewBox="0 0 32 32" width="26" height="26"><rect width="32" height="32" rx="7" fill="#2962ff"/><path d="M6 22l6-7 5 4 9-11" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>` });
-    const symBtn = h('button', { class: 'hbtn sym-btn', title: 'Symbol Search (type any letter)', onclick: () => this.openSymbolSearch() });
+    const symBtn = h('button', { class: 'hbtn sym-btn', title: 'Symbol search (type any letter)', onclick: () => this.openSearch() });
     this.el.symBtn = symBtn;
     const sep = () => h('div', { class: 'hsep' });
-
     const intervals = h('div', { class: 'intervals' });
     this.el.intervals = intervals;
-
     const typeBtn = h('button', { class: 'hbtn icon-only', title: 'Chart type', onclick: (e: MouseEvent) => this.openChartTypeMenu(e.currentTarget as HTMLElement) });
     this.el.typeBtn = typeBtn;
-
     const indBtn = h('button', { class: 'hbtn', title: 'Indicators (/)', onclick: () => this.openIndicators(), html: `${icon('indicators')}<span>Indicators</span>` });
+    const alertBtn = h('button', { class: 'hbtn', title: 'Create alert (Alt+A)', onclick: () => this.createAlert(), html: `${icon('bellPlus')}<span>Alert</span>` });
     const undoBtn = h('button', { class: 'hbtn icon-only', title: 'Undo (Ctrl+Z)', onclick: () => this.chart.undo(), html: icon('undo') });
     const redoBtn = h('button', { class: 'hbtn icon-only', title: 'Redo (Ctrl+Y)', onclick: () => this.chart.redo(), html: icon('redo') });
-    const alertBtn = h('button', { class: 'hbtn', title: 'Create alert (Alt+A)', onclick: () => this.openAlertDialog(), html: `${icon('alert')}<span>Alert</span>` });
-
-    const spacer = h('div', { class: 'spacer' });
     const feedBadge = h('button', { class: 'feed-badge', title: 'Data source', onclick: (e: MouseEvent) => this.openFeedMenu(e.currentTarget as HTMLElement) });
     this.el.feedBadge = feedBadge;
     const layoutBtn = h('button', { class: 'hbtn', title: 'Save / load layouts', onclick: (e: MouseEvent) => this.openLayoutMenu(e.currentTarget as HTMLElement), html: `${icon('save')}<span>Layouts</span>` });
     const themeBtn = h('button', { class: 'hbtn icon-only', title: 'Toggle theme', onclick: () => this.toggleTheme() });
     this.el.themeBtn = themeBtn;
-    const settingsBtn = h('button', { class: 'hbtn icon-only', title: 'Chart settings', onclick: (e: MouseEvent) => this.openSettingsMenu(e.currentTarget as HTMLElement), html: icon('settings') });
+    const settingsBtn = h('button', { class: 'hbtn icon-only', title: 'Chart settings', onclick: () => openChartSettings(this.chart, this.st.theme === 'dark'), html: icon('settings') });
+    const shotBtn = h('button', { class: 'hbtn icon-only', title: 'Snapshot (Alt+S)', onclick: () => this.snapshot(), html: icon('camera') });
     const fsBtn = h('button', { class: 'hbtn icon-only', title: 'Fullscreen (Shift+F)', onclick: () => this.toggleFullscreen(), html: icon('fullscreen') });
-    const shotBtn = h('button', { class: 'hbtn icon-only', title: 'Take a snapshot (Alt+S)', onclick: () => this.snapshot(), html: icon('camera') });
-
-    hd.append(logo, symBtn, sep(), intervals, sep(), typeBtn, sep(), indBtn, sep(), alertBtn, sep(), undoBtn, redoBtn, spacer, feedBadge, layoutBtn, settingsBtn, themeBtn, shotBtn, fsBtn);
+    hd.append(logo, symBtn, sep(), intervals, sep(), typeBtn, sep(), indBtn, sep(), alertBtn, sep(), undoBtn, redoBtn, h('div', { class: 'spacer' }), feedBadge, layoutBtn, settingsBtn, themeBtn, shotBtn, fsBtn);
     this.renderHeader();
   }
 
   private renderHeader() {
-    const { base, quote } = splitSymbol(this.st.symbol);
+    const { base, quote, ex } = pairLabel(this.st.symbol);
     this.el.symBtn.innerHTML = '';
-    this.el.symBtn.append(symbolBadge(this.st.symbol), h('span', { class: 'sym-name' }, base + (quote ? '' : '')), h('span', { class: 'sym-quote' }, quote));
+    this.el.symBtn.append(exBadge(ex), h('span', { class: 'sym-name' }, base), h('span', { class: 'sym-quote' }, quote));
     this.el.symBtn.insertAdjacentHTML('beforeend', icon('search').replace('width="28" height="28"', 'width="18" height="18"'));
 
     const iv = this.el.intervals;
@@ -166,7 +236,6 @@ export class App {
       iv.append(h('button', { class: 'hbtn iv' + (v === this.st.interval ? ' active' : ''), onclick: () => this.setInterval(v) }, intervalLabel(v)));
     }
     iv.append(h('button', { class: 'hbtn icon-only chev', title: 'More intervals', html: icon('chevron'), onclick: (e: MouseEvent) => this.openIntervalMenu(e.currentTarget as HTMLElement) }));
-
     this.el.typeBtn.innerHTML = icon(this.st.chartType);
     this.el.themeBtn.innerHTML = icon(this.st.theme === 'dark' ? 'sun' : 'moon');
     this.renderFeedBadge();
@@ -174,15 +243,20 @@ export class App {
 
   private renderFeedBadge() {
     const live = this.feed.mode === 'live';
-    this.el.feedBadge.className = 'feed-badge ' + (live ? 'live' : 'demo');
-    this.el.feedBadge.innerHTML = `<span class="dot"></span>${live ? 'Live · Binance' : 'Demo data'}`;
+    const ex = this.feed.exchange(parseSym(this.st.symbol).ex);
+    const ok = live && ex.connected();
+    this.el.feedBadge.className = 'feed-badge ' + (live ? (ok ? 'live' : 'wait') : 'demo');
+    this.el.feedBadge.innerHTML = `<span class="dot"></span>${live ? (ok ? 'Live · ' : 'Connecting · ') + ex.name : 'Demo data'}`;
   }
 
   private openFeedMenu(anchor: HTMLElement) {
     openMenu(anchor, [
       { label: 'Data source', header: true },
-      { label: 'Live (Binance public market data)', active: this.feed.mode === 'live', onClick: () => this.feed.setMode('live') },
+      { label: 'Live exchange data', active: this.feed.mode === 'live', onClick: () => this.feed.setMode('live') },
       { label: 'Offline demo data', active: this.feed.mode === 'demo', onClick: () => this.feed.setMode('demo') },
+      { separator: true },
+      { label: 'Connections', header: true },
+      ...this.feed.exchangeList().map((ex) => ({ label: `${ex.name}: ${ex.connected() ? 'connected' : 'offline'}`, active: ex.connected() })),
     ]);
   }
 
@@ -196,25 +270,24 @@ export class App {
       }
       const fav = this.st.favorites.includes(i.value);
       items.push({
-        label: i.label + (i.group === 'Minutes' ? ' minute' : i.group === 'Hours' ? ' hour' : ''),
-        active: i.value === this.st.interval,
-        hint: fav ? '★' : '☆',
+        label: i.label, active: i.value === this.st.interval, hint: fav ? '★' : '☆',
         onClick: () => this.setInterval(i.value),
       });
     }
-    openMenu(anchor, items, 'menu-intervals');
-    // star toggles
-    document.querySelectorAll('.menu-intervals .menu-item').forEach((row, k) => {
-      const iv = INTERVALS[k];
+    const menu = openMenu(anchor, items, 'menu-intervals');
+    const rows = menu.querySelectorAll('.menu-item');
+    const vals = INTERVALS.map((i) => i.value);
+    rows.forEach((row, k) => {
+      const value = vals[k];
       const hint = row.querySelector('.menu-hint') as HTMLElement | null;
-      if (!hint || !iv) return;
+      if (!hint || !value) return;
       hint.classList.add('star');
       hint.addEventListener('click', (e) => {
         e.stopPropagation();
         const f = new Set(this.st.favorites);
-        f.has(iv.value) ? f.delete(iv.value) : f.add(iv.value);
-        this.st.favorites = INTERVALS.map((x) => x.value).filter((v) => f.has(v));
-        hint.textContent = f.has(iv.value) ? '★' : '☆';
+        f.has(value) ? f.delete(value) : f.add(value);
+        this.st.favorites = vals.filter((v) => f.has(v));
+        hint.textContent = f.has(value) ? '★' : '☆';
         this.save();
         this.renderHeader();
       });
@@ -222,28 +295,112 @@ export class App {
   }
 
   private openChartTypeMenu(anchor: HTMLElement) {
-    const types: [ChartType, string][] = [
-      ['bars', 'Bars'], ['candles', 'Candles'], ['hollow', 'Hollow candles'], ['line', 'Line'], ['area', 'Area'], ['heikin', 'Heikin Ashi'],
-    ];
+    const types: [ChartType, string][] = [['bars', 'Bars'], ['candles', 'Candles'], ['hollow', 'Hollow candles'], ['line', 'Line'], ['area', 'Area'], ['heikin', 'Heikin Ashi']];
     openMenu(anchor, types.map(([t, l]) => ({ label: l, icon: icon(t), active: t === this.st.chartType, onClick: () => this.setChartType(t) })));
   }
 
-  private openSettingsMenu(anchor: HTMLElement) {
-    openMenu(anchor, [
-      { label: 'Chart settings', header: true },
-      { label: 'Show volume', active: this.st.showVolume, hint: this.st.showVolume ? '✓' : '', onClick: () => this.toggleVolume() },
-      { label: 'Logarithmic scale', active: this.st.logScale, hint: this.st.logScale ? '✓' : '', onClick: () => this.toggleLog() },
-      { label: 'Reset chart view', hint: 'Alt+R', onClick: () => this.chart.resetView() },
-      { label: 'Remove all drawings', onClick: () => this.chart.clearDrawings() },
-      { label: 'Remove all indicators', onClick: () => [...this.chart.getIndicators()].forEach((i) => this.chart.removeIndicator(i.uid)) },
-      { label: 'Keyboard shortcuts', hint: '?', onClick: () => this.openShortcuts() },
-    ]);
+  /* ---------- context menu ---------- */
+
+  private openChartContext(info: ContextInfo) {
+    const items: MenuItem[] = [];
+    if (info.drawing) {
+      const d = info.drawing;
+      items.push(
+        { label: TOOL_NAMES[d.type], header: true },
+        { label: 'Settings…', icon: icon('settings'), onClick: () => this.openDrawingSettings(d) },
+        { label: 'Clone', icon: icon('copy'), onClick: () => this.chart.cloneDrawing(d) },
+        { label: d.locked ? 'Unlock' : 'Lock', icon: icon('lockDraw'), onClick: () => this.chart.updateSelected({ locked: !d.locked }) },
+        { label: 'Remove', danger: true, icon: icon('trash'), onClick: () => this.chart.deleteDrawing(d) },
+        { separator: true },
+      );
+    }
+    if (info.alert) {
+      const al = this.st.alerts.find((a) => a.id === info.alert!.id);
+      if (al) {
+        items.push(
+          { label: `Alert @ ${fmtPrice(al.price)}`, header: true },
+          { label: 'Edit alert…', icon: icon('edit'), onClick: () => this.editAlert(al) },
+          { label: al.active ? 'Pause alert' : 'Resume alert', onClick: () => { al.active = !al.active; this.save(); this.syncAlertLines(); } },
+          { label: 'Delete alert', danger: true, icon: icon('trash'), onClick: () => this.deleteAlert(al.id) },
+          { separator: true },
+        );
+      }
+    }
+    if (info.price !== null && info.paneId === 'main') {
+      items.push({ label: `Add alert at ${fmtPrice(info.price)}`, icon: icon('bellPlus'), onClick: () => this.createAlert(info.price!) });
+      items.push({ label: `Add horizontal line`, icon: icon('hline'), onClick: () => this.addHLine(info.price!) });
+      items.push({ separator: true });
+    }
+    items.push(
+      { label: 'Chart colors & style…', icon: icon('palette'), onClick: () => openChartSettings(this.chart, this.st.theme === 'dark', 'symbol') },
+      { label: 'Canvas & grid…', icon: icon('settings'), onClick: () => openChartSettings(this.chart, this.st.theme === 'dark', 'canvas') },
+      {
+        label: 'Chart type',
+        icon: icon(this.st.chartType),
+        submenu: ([['bars', 'Bars'], ['candles', 'Candles'], ['hollow', 'Hollow candles'], ['line', 'Line'], ['area', 'Area'], ['heikin', 'Heikin Ashi']] as [ChartType, string][]).map(([t, l]) => ({
+          label: l, icon: icon(t), active: t === this.st.chartType, onClick: () => this.setChartType(t),
+        })),
+      },
+      {
+        label: 'Indicators',
+        icon: icon('indicators'),
+        submenu: [
+          { label: 'Add indicator…', onClick: () => this.openIndicators() },
+          ...(this.chart.getIndicators().length ? [{ separator: true } as MenuItem] : []),
+          ...this.chart.getIndicators().map((i) => ({
+            label: indicatorDef(i.defId)?.name ?? i.defId,
+            submenu: [
+              { label: 'Settings…', onClick: () => openIndicatorSettings(this.chart, i.uid) },
+              { label: i.visible ? 'Hide' : 'Show', onClick: () => this.chart.toggleIndicator(i.uid) },
+              { label: 'Remove', danger: true, onClick: () => this.chart.removeIndicator(i.uid) },
+            ],
+          })),
+        ],
+      },
+      { separator: true },
+      { label: this.st.showVolume ? 'Hide volume' : 'Show volume', onClick: () => this.toggleVolume() },
+      { label: this.st.logScale ? 'Linear scale' : 'Logarithmic scale', icon: icon('log'), onClick: () => this.toggleLog() },
+      { label: 'Auto scale', icon: icon('reset'), onClick: () => this.chart.autoScaleAll() },
+      { label: 'Reset chart view', hint: 'Alt+R', icon: icon('reset'), onClick: () => this.chart.resetView() },
+      { separator: true },
+      { label: 'Copy link to chart', icon: icon('copy'), onClick: () => this.copyLink() },
+      { label: 'Snapshot (PNG)', icon: icon('camera'), onClick: () => this.snapshot() },
+      { label: 'Remove all drawings', danger: true, icon: icon('trash'), onClick: () => this.chart.clearDrawings() },
+    );
+    openContextMenu(info.clientX, info.clientY, items, 'menu-context');
+  }
+
+  private addHLine(price: number) {
+    const bars = this.chart.getBars();
+    const t = bars[bars.length - 1]?.time ?? Date.now();
+    const st = this.chart.getState();
+    st.drawings.push({ id: Math.random().toString(36).slice(2, 10), type: 'hline', pts: [{ t, p: price }], color: '#2962ff', width: 1 });
+    this.chart.setState(st, true);
+    this.persistChart();
+  }
+
+  private openDrawingSettings(d: Drawing) {
+    const colors = ['#2962ff', '#f23645', '#089981', '#ff9800', '#9c27b0', '#00bcd4', '#787b86', '#ffffff', '#000000'];
+    const sw = h('div', { class: 'swatches big' });
+    for (const c of colors) sw.append(h('button', { class: 'swatch' + (d.color === c ? ' active' : ''), style: { background: c }, onclick: () => { this.chart.updateSelected({ color: c }); m.close(); this.openDrawingSettings(d); } }));
+    const custom = h('input', { type: 'color', value: d.color, oninput: () => this.chart.updateSelected({ color: (custom as HTMLInputElement).value }) }) as HTMLInputElement;
+    const widths = h('div', { class: 'widths' });
+    for (const w of [1, 2, 3, 4]) widths.append(h('button', { class: 'wbtn' + (d.width === w ? ' active' : ''), onclick: () => { this.chart.updateSelected({ width: w }); m.close(); this.openDrawingSettings(d); } }, h('span', { style: { height: w + 'px' } })));
+    const body = h('div', { class: 'form' },
+      h('div', { class: 'form-section' }, 'Color'),
+      h('div', { class: 'form-row' }, sw, custom),
+      h('div', { class: 'form-section' }, 'Width'),
+      widths,
+      ...(d.type === 'text' ? [h('div', { class: 'form-section' }, 'Text'), h('button', { class: 'btn', onclick: () => { const t = prompt('Text', d.text ?? ''); if (t !== null) this.chart.updateSelected({ text: t }); } }, 'Edit text…')] : []),
+    );
+    const m = openModal(TOOL_NAMES[d.type], body, { width: 360 });
   }
 
   /* ---------- left toolbar ---------- */
 
   private buildLeftToolbar() {
     const lt = this.el.left;
+    lt.innerHTML = '';
     const groups: ToolId[][] = [
       ['cursor'],
       ['trend', 'ray', 'extended', 'arrow', 'hline', 'hray', 'vline', 'cross'],
@@ -259,8 +416,6 @@ export class App {
       const btn = h('button', { class: 'tool-btn', title: TOOL_NAMES[g[0]], html: icon(g[0]) });
       btn.dataset.tool = g[0];
       btn.addEventListener('click', () => this.setActiveTool(current.get(gi)!));
-      lt.append(btn);
-      this.toolButtons.set('g' + gi, btn);
       if (g.length > 1) {
         const more = h('button', { class: 'tool-more', title: 'More tools', html: '<svg viewBox="0 0 6 6" width="6" height="6"><path d="M0 6h6V0z" fill="currentColor"/></svg>' });
         more.addEventListener('click', (e) => {
@@ -276,10 +431,8 @@ export class App {
             },
           })));
         });
-        const wrap = h('div', { class: 'tool-wrap' });
-        btn.replaceWith(wrap);
-        wrap.append(btn, more);
-      }
+        lt.append(h('div', { class: 'tool-wrap' }, btn, more));
+      } else lt.append(btn);
       if (gi === 0 || gi === 2 || gi === 5) lt.append(h('div', { class: 'tool-sep' }));
     });
     lt.append(h('div', { class: 'tool-sep' }));
@@ -295,10 +448,11 @@ export class App {
       stay.classList.toggle('active', on);
       this.chart.setStayInDrawMode(on);
     });
-    const zin = h('button', { class: 'tool-btn', title: 'Zoom in', html: icon('zoomIn'), onclick: () => this.chart.zoom(1.25) });
-    const zout = h('button', { class: 'tool-btn', title: 'Zoom out', html: icon('zoomOut'), onclick: () => this.chart.zoom(0.8) });
-    const trash = h('button', { class: 'tool-btn', title: 'Remove all drawings', html: icon('trash'), onclick: () => this.chart.clearDrawings() });
-    lt.append(magnet, stay, h('div', { class: 'tool-sep' }), zin, zout, h('div', { class: 'tool-sep' }), trash);
+    lt.append(magnet, stay, h('div', { class: 'tool-sep' }),
+      h('button', { class: 'tool-btn', title: 'Zoom in', html: icon('zoomIn'), onclick: () => this.chart.zoom(1.25) }),
+      h('button', { class: 'tool-btn', title: 'Zoom out', html: icon('zoomOut'), onclick: () => this.chart.zoom(0.8) }),
+      h('div', { class: 'tool-sep' }),
+      h('button', { class: 'tool-btn', title: 'Remove all drawings', html: icon('trash'), onclick: () => this.chart.clearDrawings() }));
     this.setActiveTool('cursor');
   }
 
@@ -307,43 +461,35 @@ export class App {
     this.chart?.setTool(t);
   }
 
-  /* ---------- drawing properties bar ---------- */
-
-  private renderDrawingBar(d: ReturnType<Chart['getSelected']>) {
+  private renderDrawingBar(d: Drawing | null) {
     const bar = this.el.drawingBar;
     bar.innerHTML = '';
     bar.classList.toggle('hidden', !d);
     if (!d) return;
-    const colors = ['#2962ff', '#f23645', '#089981', '#ff9800', '#9c27b0', '#00bcd4', '#787b86', '#ffffff', '#000000'];
+    const colors = ['#2962ff', '#f23645', '#089981', '#ff9800', '#9c27b0', '#00bcd4', '#787b86'];
     const sw = h('div', { class: 'swatches' });
-    for (const c of colors) {
-      sw.append(h('button', { class: 'swatch' + (d.color === c ? ' active' : ''), style: { background: c }, title: c, onclick: () => { this.chart.updateSelected({ color: c }); this.renderDrawingBar(this.chart.getSelected()); } }));
-    }
+    for (const c of colors) sw.append(h('button', { class: 'swatch' + (d.color === c ? ' active' : ''), style: { background: c }, title: c, onclick: () => { this.chart.updateSelected({ color: c }); this.renderDrawingBar(this.chart.getSelected()); } }));
     const widths = h('div', { class: 'widths' });
-    for (const w of [1, 2, 3, 4]) {
-      widths.append(h('button', { class: 'wbtn' + (d.width === w ? ' active' : ''), title: `${w}px`, onclick: () => { this.chart.updateSelected({ width: w }); this.renderDrawingBar(this.chart.getSelected()); } }, h('span', { style: { height: w + 'px' } })));
-    }
-    const lock = h('button', { class: 'hbtn icon-only' + (d.locked ? ' active' : ''), title: d.locked ? 'Unlock' : 'Lock', html: icon('lockDraw'), onclick: () => { this.chart.updateSelected({ locked: !d.locked }); this.renderDrawingBar(this.chart.getSelected()); } });
-    const del = h('button', { class: 'hbtn icon-only', title: 'Remove (Del)', html: icon('trash'), onclick: () => this.chart.deleteSelected() });
-    const items: (HTMLElement | null)[] = [h('span', { class: 'db-name' }, TOOL_NAMES[d.type]), sw, widths];
+    for (const w of [1, 2, 3, 4]) widths.append(h('button', { class: 'wbtn' + (d.width === w ? ' active' : ''), title: `${w}px`, onclick: () => { this.chart.updateSelected({ width: w }); this.renderDrawingBar(this.chart.getSelected()); } }, h('span', { style: { height: w + 'px' } })));
+    const items: HTMLElement[] = [h('span', { class: 'db-name' }, TOOL_NAMES[d.type]), sw, widths];
     if (d.type === 'text') items.push(h('button', { class: 'hbtn', onclick: () => { const t = prompt('Text', d.text ?? ''); if (t !== null) this.chart.updateSelected({ text: t }); } }, 'Edit text'));
-    if (d.type === 'hline' || d.type === 'hray') items.push(h('button', { class: 'hbtn', title: 'Create alert at this level', onclick: () => this.openAlertDialog(d.pts[0].p) }, `${'Alert'}`));
-    items.push(lock, del);
-    bar.append(...items.filter(Boolean) as HTMLElement[]);
+    if (d.type === 'hline' || d.type === 'hray') items.push(h('button', { class: 'hbtn', title: 'Create alert at this level', html: icon('bellPlus'), onclick: () => this.createAlert(d.pts[0].p) }));
+    items.push(
+      h('button', { class: 'hbtn icon-only', title: 'Settings', html: icon('settings'), onclick: () => this.openDrawingSettings(d) }),
+      h('button', { class: 'hbtn icon-only' + (d.locked ? ' active' : ''), title: d.locked ? 'Unlock' : 'Lock', html: icon('lockDraw'), onclick: () => { this.chart.updateSelected({ locked: !d.locked }); this.renderDrawingBar(this.chart.getSelected()); } }),
+      h('button', { class: 'hbtn icon-only', title: 'Remove (Del)', html: icon('trash'), onclick: () => this.chart.deleteSelected() }),
+    );
+    bar.append(...items);
   }
 
-  /* ---------- right bar + panel ---------- */
+  /* ---------- right panel ---------- */
 
   private rightTab: 'watchlist' | 'alerts' | 'info' = 'watchlist';
 
   private buildRightBar() {
     const rb = this.el.rightBar;
     rb.innerHTML = '';
-    const tabs: [typeof this.rightTab, string, string][] = [
-      ['watchlist', 'watchlist', 'Watchlist'],
-      ['alerts', 'alert', 'Alerts'],
-      ['info', 'info', 'Symbol details'],
-    ];
+    const tabs: [typeof this.rightTab, string, string][] = [['watchlist', 'watchlist', 'Watchlist'], ['alerts', 'alert', 'Alerts'], ['info', 'info', 'Symbol details']];
     for (const [id, ic, title] of tabs) {
       rb.append(h('button', {
         class: 'rb-btn' + (this.st.rightPanel && this.rightTab === id ? ' active' : ''), title, html: icon(ic),
@@ -363,105 +509,82 @@ export class App {
 
   private buildRightPanel() {
     const rp = this.el.right;
-    rp.classList.toggle('hidden', !this.st.rightPanel);
+    const shown = this.st.rightPanel;
+    rp.classList.toggle('hidden', !shown);
+    this.el.resizer.classList.toggle('hidden', !shown);
     rp.innerHTML = '';
-    if (!this.st.rightPanel) return;
-    if (this.rightTab === 'watchlist') this.buildWatchlist(rp);
+    this.wlBody = undefined;
+    if (!shown) return;
+    rp.style.width = this.st.panelWidth + 'px';
+    if (this.rightTab === 'watchlist') this.wlBody = renderWatchlistPanel(rp, this.watchlistHost());
     else if (this.rightTab === 'alerts') this.buildAlertsPanel(rp);
     else this.buildInfoPanel(rp);
   }
 
-  private buildWatchlist(rp: HTMLElement) {
-    const head = h('div', { class: 'panel-head' },
-      h('span', { class: 'panel-title' }, 'Watchlist'),
-      h('button', { class: 'icon-btn', title: 'Add symbol', html: icon('plus'), onclick: () => this.openSymbolSearch(true) }),
-    );
-    const cols = h('div', { class: 'wl-cols' }, h('span', {}, 'Symbol'), h('span', {}, 'Last'), h('span', {}, 'Chg%'));
-    const list = h('div', { class: 'wl-list' });
-    this.el.wlList = list;
-    rp.append(head, cols, list);
-    this.renderWatchlist();
+  private watchlistHost(): WatchlistHost {
+    return {
+      lists: () => this.st.watchlists,
+      activeId: () => this.st.activeList,
+      setActive: (id) => {
+        this.st.activeList = id;
+        this.save();
+        this.subscribeWatchlist();
+      },
+      currentSymbol: () => this.st.symbol,
+      ticker: (id) => this.tickers.get(id),
+      openSymbol: (id) => this.setSymbol(id),
+      openAddSymbol: () => this.openSearch(true),
+      changed: () => {
+        this.save();
+        this.subscribeWatchlist();
+      },
+    };
   }
 
-  private renderWatchlist() {
-    const list = this.el.wlList;
-    if (!list || !list.isConnected) return;
-    list.innerHTML = '';
-    for (const s of this.st.watchlist) {
-      const t = this.tickers.get(s);
-      const { base, quote } = splitSymbol(s);
-      const row = h('div', { class: 'wl-row' + (s === this.st.symbol ? ' active' : ''), onclick: () => this.setSymbol(s) },
-        h('span', { class: 'wl-sym' }, symbolBadge(s), h('b', {}, base), h('small', {}, quote)),
-        h('span', { class: 'wl-last' }, t ? fmtPrice(t.last) : '—'),
-        h('span', { class: 'wl-chg ' + (t ? (t.changePct >= 0 ? 'up' : 'down') : '') }, t ? fmtPct(t.changePct) : ''),
-        h('button', { class: 'wl-x', title: 'Remove', html: '&times;', onclick: (e: MouseEvent) => { e.stopPropagation(); this.removeFromWatchlist(s); } }),
-      );
-      row.dataset.sym = s;
-      list.append(row);
-    }
+  private activeList(): Watchlist {
+    return this.st.watchlists.find((l) => l.id === this.st.activeList) ?? this.st.watchlists[0];
   }
 
-  private updateWatchRow(t: Ticker) {
-    const row = this.el.wlList?.querySelector(`[data-sym="${t.symbol}"]`);
-    if (!row) return;
-    const last = row.querySelector('.wl-last') as HTMLElement;
-    const prev = parseFloat(last.textContent!.replace(/,/g, ''));
-    last.textContent = fmtPrice(t.last);
-    if (!isNaN(prev) && prev !== t.last) {
-      last.classList.remove('flash-up', 'flash-down');
-      void last.offsetWidth;
-      last.classList.add(t.last > prev ? 'flash-up' : 'flash-down');
-    }
-    const chg = row.querySelector('.wl-chg') as HTMLElement;
-    chg.textContent = fmtPct(t.changePct);
-    chg.className = 'wl-chg ' + (t.changePct >= 0 ? 'up' : 'down');
-  }
-
-  private removeFromWatchlist(s: string) {
-    this.st.watchlist = this.st.watchlist.filter((x) => x !== s);
+  private toggleStar(id: string) {
+    const l = this.activeList();
+    const i = l.items.indexOf(id);
+    if (i >= 0) l.items.splice(i, 1);
+    else l.items.push(id);
     this.save();
-    this.renderWatchlist();
     this.subscribeWatchlist();
-  }
-
-  private addToWatchlist(s: string) {
-    if (!this.st.watchlist.includes(s)) this.st.watchlist.push(s);
-    this.save();
-    this.renderWatchlist();
-    this.subscribeWatchlist();
+    if (this.rightTab === 'watchlist') this.buildRightPanel();
   }
 
   private buildInfoPanel(rp: HTMLElement) {
     const t = this.tickers.get(this.st.symbol);
-    const { base, quote } = splitSymbol(this.st.symbol);
+    const { base, quote, ex } = pairLabel(this.st.symbol);
     const bars = this.chart.getBars();
     const last = bars[bars.length - 1];
     const row = (k: string, v: string, cls = '') => h('div', { class: 'info-row' }, h('span', {}, k), h('b', { class: cls }, v));
     rp.append(
       h('div', { class: 'panel-head' }, h('span', { class: 'panel-title' }, 'Symbol details')),
       h('div', { class: 'info-hero' },
-        h('div', { class: 'info-sym' }, symbolBadge(this.st.symbol), h('b', {}, `${base}/${quote}`)),
+        h('div', { class: 'info-sym' }, exBadge(ex), h('b', {}, `${base}/${quote}`)),
         h('div', { class: 'info-price ' + ((t?.changePct ?? 0) >= 0 ? 'up' : 'down') }, t ? fmtPrice(t.last) : last ? fmtPrice(last.close) : '—'),
         h('div', { class: 'info-chg ' + ((t?.changePct ?? 0) >= 0 ? 'up' : 'down') }, t ? `${t.change >= 0 ? '+' : ''}${fmtPrice(t.change)} (${fmtPct(t.changePct)})` : ''),
       ),
-      row('Exchange', this.feed.mode === 'live' ? 'Binance' : 'Demo'),
+      row('Exchange', this.feed.mode === 'live' ? this.feed.exchange(ex).name : 'Demo'),
       row('24h High', t ? fmtPrice(t.high) : '—'),
       row('24h Low', t ? fmtPrice(t.low) : '—'),
       row(`24h Volume (${base})`, t ? Math.round(t.volume).toLocaleString('en-US') : '—'),
       row(`24h Volume (${quote})`, t ? Math.round(t.quoteVolume).toLocaleString('en-US') : '—'),
       row('Interval', intervalLabel(this.st.interval)),
       row('Bars loaded', String(bars.length)),
+      row('Active alerts', String(this.st.alerts.filter((a) => a.symbol === this.st.symbol && a.active).length)),
     );
-    this.el.infoPanel = rp;
   }
 
   /* ---------- bottom bar ---------- */
 
   private buildBottomBar() {
     const b = this.el.bottom;
-    const ranges: [string, string, string][] = [
-      ['1D', '5m', '1 day'], ['5D', '30m', '5 days'], ['1M', '2h', '1 month'], ['3M', '6h', '3 months'], ['6M', '12h', '6 months'], ['1Y', '1d', '1 year'], ['5Y', '1w', '5 years'], ['All', '1M', 'All data'],
-    ];
+    b.innerHTML = '';
+    const ranges: [string, string, string][] = [['1D', '5m', '1 day'], ['5D', '30m', '5 days'], ['1M', '2h', '1 month'], ['3M', '6h', '3 months'], ['6M', '12h', '6 months'], ['1Y', '1d', '1 year'], ['5Y', '1w', '5 years'], ['All', '1M', 'All data']];
     const left = h('div', { class: 'ranges' });
     for (const [l, iv, title] of ranges) left.append(h('button', { class: 'hbtn small', title, onclick: () => this.setInterval(iv) }, l));
     const clock = h('span', { class: 'clock' });
@@ -470,25 +593,30 @@ export class App {
     tick();
     setInterval(tick, 1000);
     const logBtn = h('button', { class: 'hbtn small toggle' + (this.st.logScale ? ' active' : ''), title: 'Logarithmic scale', onclick: () => this.toggleLog() }, 'log');
-    const autoBtn = h('button', { class: 'hbtn small', title: 'Reset view / auto scale', onclick: () => this.chart.resetView() }, 'auto');
     this.el.logBtn = logBtn;
-    b.append(left, h('div', { class: 'spacer' }), clock, h('div', { class: 'hsep' }), logBtn, autoBtn);
+    b.append(left, h('div', { class: 'spacer' }), clock, h('div', { class: 'hsep' }), logBtn,
+      h('button', { class: 'hbtn small', title: 'Auto scale', onclick: () => this.chart.autoScaleAll() }, 'auto'),
+      h('button', { class: 'hbtn small', title: 'Reset view', onclick: () => this.chart.resetView() }, 'reset'));
   }
 
   /* ================================================================ actions */
 
-  private setSymbol(s: string) {
-    if (s === this.st.symbol) return;
+  private setSymbol(id: string) {
+    if (id === this.st.symbol) return;
     this.persistChart();
-    this.st.symbol = s;
+    this.st.symbol = id;
     this.save();
     this.renderHeader();
-    this.renderWatchlist();
+    if (this.rightTab === 'watchlist') this.buildRightPanel();
     this.loadSymbol(true);
   }
 
   private setInterval(v: string) {
     if (v === this.st.interval) return;
+    if (!this.feed.supports(this.st.symbol, v)) {
+      toast(`${intervalLabel(v)} is not available on this exchange`);
+      return;
+    }
     this.st.interval = v;
     this.save();
     this.renderHeader();
@@ -533,15 +661,20 @@ export class App {
   }
 
   private snapshot() {
-    const url = this.chart.screenshot();
     const a = document.createElement('a');
-    a.href = url;
-    a.download = `${this.st.symbol}_${this.st.interval}_${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.png`;
+    a.href = this.chart.screenshot();
+    const { base, quote } = pairLabel(this.st.symbol);
+    a.download = `${base}${quote}_${this.st.interval}_${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.png`;
     a.click();
     toast('Snapshot saved');
   }
 
-  /* ---------- data loading ---------- */
+  private copyLink() {
+    const url = `${location.origin}${location.pathname}?symbol=${encodeURIComponent(this.st.symbol)}&interval=${this.st.interval}`;
+    navigator.clipboard?.writeText(url).then(() => toast('Link copied'), () => prompt('Link', url));
+  }
+
+  /* ---------- data ---------- */
 
   private async loadSymbol(restoreState: boolean, resetView = true) {
     const seq = ++this.loadSeq;
@@ -559,14 +692,12 @@ export class App {
     if (restoreState) {
       const saved = this.st.charts[symbol] ?? this.st.charts['*'];
       this.chart.setState(saved ?? { drawings: [], indicators: [] });
-      if (!saved && !this.st.charts['*']) {
-        // first visit: a sensible default indicator
-        this.chart.addIndicator('ema', { length: 50 }, false);
-      }
+      if (!saved) this.chart.addIndicator('ema', { length: 50 }, false);
     }
-    const { base, quote } = splitSymbol(symbol);
-    this.chart.setWatermark(`${base}${quote}, ${intervalLabel(interval)}`, `${base} / ${quote} · ${intervalLabel(interval)} · ${this.feed.mode === 'live' ? 'Binance' : 'Demo'}`);
+    const { base, quote, ex } = pairLabel(symbol);
+    this.chart.setWatermark(`${base}${quote}, ${intervalLabel(interval)}`, `${base} / ${quote} · ${intervalLabel(interval)} · ${this.feed.mode === 'live' ? this.feed.exchange(ex).name : 'Demo'}`);
     this.chart.setData(bars, intervalMs(interval), resetView);
+    this.syncAlertLines();
     document.title = `${base}${quote} ${fmtPrice(bars[bars.length - 1].close)} · FreeTrading`;
     this.unsubBars = this.feed.subscribeBars(symbol, interval, (bar) => {
       if (seq !== this.loadSeq) return;
@@ -574,7 +705,8 @@ export class App {
       document.title = `${base}${quote} ${fmtPrice(bar.close)} · FreeTrading`;
       this.checkAlerts(symbol, bar.close);
     });
-    if (this.rightTab === 'info' && this.st.rightPanel) this.buildRightPanel();
+    this.renderFeedBadge();
+    if (this.rightTab === 'info') this.buildRightPanel();
   }
 
   private async loadOlder(firstTime: number) {
@@ -586,20 +718,23 @@ export class App {
 
   private async refreshTickers() {
     const list = await this.feed.tickers();
-    this.allSymbols = list.sort((a, b) => b.quoteVolume - a.quoteVolume);
-    for (const t of list) if (!this.tickers.has(t.symbol) || this.feed.mode === 'demo') this.tickers.set(t.symbol, t);
-    this.renderWatchlist();
+    if (!list.length) return;
+    this.allSymbols = list;
+    for (const t of list) this.tickers.set(t.id, t);
+    if (this.rightTab === 'watchlist' && this.st.rightPanel) this.buildRightPanel();
   }
 
   private subscribeWatchlist() {
     this.unsubTickers.forEach((u) => u());
     this.unsubTickers = [];
-    const syms = new Set([...this.st.watchlist, this.st.symbol]);
-    for (const s of syms) {
-      this.unsubTickers.push(this.feed.subscribeTicker(s, (t) => {
-        this.tickers.set(t.symbol, t);
-        this.updateWatchRow(t);
-        if (t.symbol === this.st.symbol && this.rightTab === 'info' && this.st.rightPanel) {
+    const ids = new Set<string>([this.st.symbol, ...this.activeList().items.filter((x) => !isSection(x))]);
+    for (const id of ids) {
+      this.unsubTickers.push(this.feed.subscribeTicker(id, (t) => {
+        const ft: FeedTicker = { ...t, id, ex: parseSym(id).ex };
+        this.tickers.set(id, ft);
+        updateWatchRow(this.wlBody, ft);
+        this.checkAlerts(id, t.last);
+        if (id === this.st.symbol && this.rightTab === 'info' && this.st.rightPanel) {
           const p = this.el.right.querySelector('.info-price');
           if (p) {
             p.textContent = fmtPrice(t.last);
@@ -627,8 +762,7 @@ export class App {
   private persistChart() {
     const s = this.chart.getState();
     this.st.charts[this.st.symbol] = s;
-    // indicators follow the user across symbols as a template
-    this.st.charts['*'] = { drawings: [], indicators: s.indicators };
+    this.st.charts['*'] = { drawings: [], indicators: s.indicators, style: s.style };
     this.save();
   }
 
@@ -636,7 +770,7 @@ export class App {
     const names = Object.keys(this.st.layouts);
     const items: MenuItem[] = [
       { label: 'Save layout as…', icon: icon('save'), onClick: () => {
-        const name = prompt('Layout name', `${this.st.symbol} ${intervalLabel(this.st.interval)}`);
+        const name = prompt('Layout name', `${pairLabel(this.st.symbol).base} ${intervalLabel(this.st.interval)}`);
         if (!name) return;
         this.st.layouts[name] = { symbol: this.st.symbol, interval: this.st.interval, chartType: this.st.chartType, state: this.chart.getState() };
         this.save();
@@ -644,17 +778,14 @@ export class App {
       } },
       { label: 'Export layout (JSON)', onClick: () => this.exportLayout() },
       { label: 'Import layout (JSON)', onClick: () => this.importLayout() },
-      { label: 'Copy link to this chart', onClick: () => {
-        const url = `${location.origin}${location.pathname}?symbol=${this.st.symbol}&interval=${this.st.interval}`;
-        navigator.clipboard?.writeText(url).then(() => toast('Link copied'), () => prompt('Link', url));
-      } },
+      { label: 'Copy link to this chart', icon: icon('copy'), onClick: () => this.copyLink() },
     ];
     if (names.length) {
       items.push({ label: 'Saved layouts', header: true });
       for (const n of names) items.push({ label: n, onClick: () => this.applyLayout(n), hint: '✕' });
     }
-    openMenu(anchor, items, 'menu-layouts');
-    document.querySelectorAll('.menu-layouts .menu-item').forEach((row) => {
+    const menu = openMenu(anchor, items, 'menu-layouts');
+    menu.querySelectorAll('.menu-item').forEach((row) => {
       const label = row.querySelector('.menu-label')?.textContent ?? '';
       const hint = row.querySelector('.menu-hint') as HTMLElement | null;
       if (!hint || !this.st.layouts[label]) return;
@@ -679,17 +810,16 @@ export class App {
     this.chart.setChartType(l.chartType);
     this.save();
     this.renderHeader();
-    this.renderWatchlist();
     this.loadSymbol(true);
     toast(`Layout "${name}" loaded`);
   }
 
   private exportLayout() {
-    const data = { app: 'FreeTrading', version: 1, symbol: this.st.symbol, interval: this.st.interval, chartType: this.st.chartType, state: this.chart.getState() };
+    const data = { app: 'FreeTrading', version: 2, symbol: this.st.symbol, interval: this.st.interval, chartType: this.st.chartType, state: this.chart.getState(), watchlists: this.st.watchlists, alerts: this.st.alerts };
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = `${this.st.symbol}_${this.st.interval}_layout.json`;
+    a.download = `freetrading_${pairLabel(this.st.symbol).base}_${this.st.interval}.json`;
     a.click();
     URL.revokeObjectURL(a.href);
   }
@@ -704,12 +834,17 @@ export class App {
       try {
         const d = JSON.parse(await f.text());
         if (!d.state || !d.symbol) throw new Error('invalid');
-        this.st.layouts['Imported ' + new Date().toLocaleString()] = { symbol: d.symbol, interval: d.interval ?? '1h', chartType: d.chartType ?? 'candles', state: d.state };
-        this.st.symbol = d.symbol;
+        this.st.symbol = d.symbol.includes(':') ? d.symbol : symId('BINANCE', d.symbol);
         this.st.interval = d.interval ?? this.st.interval;
-        this.st.charts[d.symbol] = d.state;
+        this.st.charts[this.st.symbol] = d.state;
+        if (Array.isArray(d.watchlists) && d.watchlists.length) {
+          this.st.watchlists = d.watchlists;
+          this.st.activeList = d.watchlists[0].id;
+        }
+        if (Array.isArray(d.alerts)) this.st.alerts = d.alerts;
         this.save();
         this.renderHeader();
+        this.buildRightPanel();
         this.loadSymbol(true);
         toast('Layout imported');
       } catch {
@@ -721,231 +856,164 @@ export class App {
 
   /* ================================================================ dialogs */
 
-  private openSymbolSearch(addMode = false, initial = '') {
-    const input = h('input', { class: 'search-input', placeholder: 'Search symbol, e.g. BTC, ETHUSDT, SOL', value: initial, autocomplete: 'off', spellcheck: 'false' }) as HTMLInputElement;
-    const filters = h('div', { class: 'search-filters' });
-    let quoteFilter = 'All';
-    for (const q of ['All', 'USDT', 'FDUSD', 'BTC', 'ETH']) {
-      filters.append(h('button', { class: 'chip' + (q === quoteFilter ? ' active' : ''), onclick: (e: MouseEvent) => {
-        quoteFilter = q;
-        filters.querySelectorAll('.chip').forEach((c) => c.classList.remove('active'));
-        (e.currentTarget as HTMLElement).classList.add('active');
-        render();
-      } }, q));
-    }
-    const list = h('div', { class: 'search-list' });
-    const body = h('div', { class: 'search-body' }, h('div', { class: 'search-box', html: icon('search') }, input), filters, list);
-    let sel = 0;
-    let results: Ticker[] = [];
-    const choose = (t: Ticker) => {
-      m.close();
-      if (addMode) this.addToWatchlist(t.symbol);
-      else this.setSymbol(t.symbol);
-    };
-    const render = () => {
-      const q = input.value.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
-      const src = this.allSymbols.length ? this.allSymbols : [...this.tickers.values()];
-      results = src.filter((t) => (quoteFilter === 'All' || splitSymbol(t.symbol).quote === quoteFilter) && (!q || t.symbol.includes(q)));
-      if (q) results.sort((a, b) => Number(b.symbol.startsWith(q)) - Number(a.symbol.startsWith(q)) || b.quoteVolume - a.quoteVolume);
-      results = results.slice(0, 80);
-      sel = Math.min(sel, Math.max(0, results.length - 1));
-      list.innerHTML = '';
-      if (!results.length) list.append(h('div', { class: 'search-empty' }, src.length ? 'No symbols match your criteria' : 'Loading symbols…'));
-      results.forEach((t, i) => {
-        const { base, quote } = splitSymbol(t.symbol);
-        const inWl = this.st.watchlist.includes(t.symbol);
-        list.append(h('div', { class: 'search-row' + (i === sel ? ' sel' : ''), onclick: () => choose(t), onmouseenter: () => { sel = i; list.querySelectorAll('.search-row').forEach((r, k) => r.classList.toggle('sel', k === sel)); } },
-          symbolBadge(t.symbol),
-          h('span', { class: 'sr-sym' }, h('b', {}, base), quote),
-          h('span', { class: 'sr-desc' }, `${base} / ${quote === 'USDT' ? 'TetherUS' : quote}`),
-          h('span', { class: 'sr-price' }, fmtPrice(t.last)),
-          h('span', { class: 'sr-chg ' + (t.changePct >= 0 ? 'up' : 'down') }, fmtPct(t.changePct)),
-          h('span', { class: 'sr-ex' }, this.feed.mode === 'live' ? 'BINANCE' : 'DEMO'),
-          h('button', { class: 'sr-add' + (inWl ? ' on' : ''), title: inWl ? 'In watchlist' : 'Add to watchlist', html: icon(inWl ? 'starFill' : 'star'), onclick: (e: MouseEvent) => {
-            e.stopPropagation();
-            inWl ? this.removeFromWatchlist(t.symbol) : this.addToWatchlist(t.symbol);
-            render();
-          } }),
-        ));
-      });
-    };
-    input.addEventListener('input', () => {
-      sel = 0;
-      render();
-    });
-    input.addEventListener('keydown', (e) => {
-      if (e.key === 'ArrowDown') sel = Math.min(sel + 1, results.length - 1);
-      else if (e.key === 'ArrowUp') sel = Math.max(sel - 1, 0);
-      else if (e.key === 'Enter') {
-        if (results[sel]) choose(results[sel]);
-        else {
-          const q = input.value.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
-          if (q) {
-            m.close();
-            addMode ? this.addToWatchlist(q) : this.setSymbol(q);
-          }
-        }
-        return;
-      } else return;
-      e.preventDefault();
-      list.querySelectorAll('.search-row').forEach((r, k) => r.classList.toggle('sel', k === sel));
-      list.querySelector('.sel')?.scrollIntoView({ block: 'nearest' });
-    });
-    const m = openModal(addMode ? 'Add symbol' : 'Symbol Search', body, { width: 720 });
-    render();
-    if (!this.allSymbols.length) this.refreshTickers().then(render);
-    setTimeout(() => {
-      input.focus();
-      input.setSelectionRange(input.value.length, input.value.length);
+  private openSearch(addMode = false, initial = '') {
+    openSymbolSearch({
+      title: addMode ? 'Add symbol to watchlist' : 'Symbol search',
+      initial,
+      symbols: () => this.allSymbols,
+      refresh: () => this.refreshTickers(),
+      isStarred: (id) => this.activeList().items.includes(id),
+      toggleStar: (id) => this.toggleStar(id),
+      choose: (id) => (addMode ? this.toggleStar(id) : this.setSymbol(id)),
     });
   }
 
   private openIndicators() {
-    const input = h('input', { class: 'search-input', placeholder: 'Search', autocomplete: 'off' }) as HTMLInputElement;
+    const input = h('input', { class: 'search-input', placeholder: 'Search indicators', autocomplete: 'off' }) as HTMLInputElement;
     const list = h('div', { class: 'ind-list' });
     const render = () => {
       const q = input.value.trim().toLowerCase();
       list.innerHTML = '';
       for (const d of INDICATORS.filter((d) => !q || d.name.toLowerCase().includes(q) || d.short.toLowerCase().includes(q))) {
-        list.append(h('div', { class: 'ind-row', onclick: () => {
-          this.chart.addIndicator(d.id);
-          toast(`${d.name} added`);
-        } }, h('span', { class: 'ind-name' }, d.name), h('span', { class: 'ind-tag' }, d.overlay ? 'Overlay' : 'Oscillator')));
+        list.append(h('div', { class: 'ind-row' },
+          h('span', { class: 'ind-name', onclick: () => { const i = this.chart.addIndicator(d.id); if (i) toast(`${d.name} added`); } }, d.name),
+          h('span', { class: 'ind-tag' }, d.overlay ? 'Overlay' : 'Oscillator'),
+          h('button', { class: 'icon-btn', title: 'Add and open settings', html: icon('settings'), onclick: () => {
+            const i = this.chart.addIndicator(d.id);
+            if (i) openIndicatorSettings(this.chart, i.uid);
+          } }),
+        ));
       }
     };
     input.addEventListener('input', render);
-    const body = h('div', { class: 'search-body' }, h('div', { class: 'search-box', html: icon('search') }, input), h('div', { class: 'ind-hint' }, 'Click to add. Multiple instances are allowed.'), list);
-    openModal('Indicators', body, { width: 520 });
+    const body = h('div', { class: 'search-body' }, h('div', { class: 'search-box', html: icon('search') }, input), h('div', { class: 'ind-hint' }, 'Click a name to add. Use the gear to add and configure. Multiple copies are allowed.'), list);
+    openModal('Indicators', body, { width: 540 });
     render();
     setTimeout(() => input.focus());
   }
 
-  private indicatorAction(uid: string, act: 'hide' | 'settings' | 'remove') {
-    if (act === 'remove') this.chart.removeIndicator(uid);
-    else if (act === 'hide') this.chart.toggleIndicator(uid);
-    else this.openIndicatorSettings(uid);
-  }
-
-  private openIndicatorSettings(uid: string) {
-    const inst = this.chart.getIndicators().find((i) => i.uid === uid);
-    const def = inst && indicatorDef(inst.defId);
-    if (!inst || !def) return;
-    const inputs: Record<string, HTMLInputElement> = {};
-    const colorInputs: HTMLInputElement[] = [];
-    const form = h('div', { class: 'form' });
-    if (def.params.length) form.append(h('div', { class: 'form-section' }, 'Inputs'));
-    for (const p of def.params) {
-      const inp = h('input', { type: 'number', value: String(inst.params[p.key]), min: p.min, max: p.max, step: p.step ?? 1 }) as HTMLInputElement;
-      inputs[p.key] = inp;
-      form.append(h('label', { class: 'form-row' }, h('span', {}, p.label), inp));
-    }
-    form.append(h('div', { class: 'form-section' }, 'Style'));
-    def.plots.forEach((pd, k) => {
-      const c = h('input', { type: 'color', value: inst.colors?.[k] ?? pd.color }) as HTMLInputElement;
-      colorInputs.push(c);
-      form.append(h('label', { class: 'form-row' }, h('span', {}, pd.name), c));
-    });
-    const apply = () => {
-      const params: Record<string, number> = {};
-      for (const p of def.params) {
-        let v = parseFloat(inputs[p.key].value);
-        if (isNaN(v)) v = p.def;
-        if (p.min !== undefined) v = Math.max(p.min, v);
-        if (p.max !== undefined) v = Math.min(p.max, v);
-        params[p.key] = v;
-      }
-      this.chart.updateIndicator(uid, params, colorInputs.map((c) => c.value));
-      m.close();
-    };
-    const footer = h('div', { class: 'modal-foot' },
-      h('button', { class: 'btn', onclick: () => { def.params.forEach((p) => (inputs[p.key].value = String(p.def))); def.plots.forEach((pd, k) => (colorInputs[k].value = pd.color)); } }, 'Defaults'),
-      h('div', { class: 'spacer' }),
-      h('button', { class: 'btn', onclick: () => m.close() }, 'Cancel'),
-      h('button', { class: 'btn primary', onclick: apply }, 'Ok'),
-    );
-    const m = openModal(def.name, form, { width: 380, footer });
-  }
-
   /* ---------- alerts ---------- */
 
-  private openAlertDialog(price?: number) {
-    const last = this.chart.lastBar()?.close ?? 0;
-    const p = price ?? last;
-    const condSel = h('select', {}, h('option', { value: 'above' }, 'Crossing up'), h('option', { value: 'below' }, 'Crossing down')) as HTMLSelectElement;
-    condSel.value = p >= last ? 'above' : 'below';
-    const priceInp = h('input', { type: 'number', value: String(+p.toPrecision(8)), step: 'any' }) as HTMLInputElement;
-    const form = h('div', { class: 'form' },
-      h('label', { class: 'form-row' }, h('span', {}, 'Symbol'), h('b', {}, this.st.symbol)),
-      h('label', { class: 'form-row' }, h('span', {}, 'Condition'), condSel),
-      h('label', { class: 'form-row' }, h('span', {}, 'Price'), priceInp),
-      h('div', { class: 'ind-hint' }, 'Alerts are checked while this page is open. A browser notification and a sound are triggered.'),
-    );
-    const create = () => {
-      const v = parseFloat(priceInp.value);
-      if (!isFinite(v)) return;
-      this.st.alerts.push({ id: Math.random().toString(36).slice(2), symbol: this.st.symbol, price: v, cond: condSel.value as any, active: true, created: Date.now() });
-      this.save();
-      if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission();
-      m.close();
-      toast('Alert created');
-      if (this.rightTab === 'alerts') this.buildRightPanel();
-    };
-    const footer = h('div', { class: 'modal-foot' }, h('div', { class: 'spacer' }), h('button', { class: 'btn', onclick: () => m.close() }, 'Cancel'), h('button', { class: 'btn primary', onclick: create }, 'Create'));
-    const m = openModal('Create alert', form, { width: 380, footer });
+  private createAlert(price?: number) {
+    const last = this.chart.lastBar()?.close ?? this.tickers.get(this.st.symbol)?.last ?? 0;
+    const { base, quote, ex } = pairLabel(this.st.symbol);
+    openAlertDialog({
+      symbol: this.st.symbol,
+      symbolLabel: `${base}/${quote} · ${ex === 'BINANCE' ? 'Binance' : 'OKX'}`,
+      price: price ?? last,
+      last,
+      defaults: this.st.alertDefaults,
+      onSave: (a, defs) => {
+        this.st.alerts.push(a);
+        this.st.alertDefaults = defs;
+        this.save();
+        this.syncAlertLines();
+        if (this.rightTab === 'alerts' && this.st.rightPanel) this.buildRightPanel();
+        toast('Alert created');
+      },
+    });
+  }
+
+  private editAlert(al: Alert) {
+    const { base, quote, ex } = pairLabel(al.symbol);
+    openAlertDialog({
+      symbol: al.symbol,
+      symbolLabel: `${base}/${quote} · ${ex === 'BINANCE' ? 'Binance' : 'OKX'}`,
+      price: al.price,
+      last: this.tickers.get(al.symbol)?.last ?? this.chart.lastBar()?.close ?? al.price,
+      defaults: this.st.alertDefaults,
+      existing: al,
+      onSave: (a, defs) => {
+        const i = this.st.alerts.findIndex((x) => x.id === a.id);
+        if (i >= 0) this.st.alerts[i] = a;
+        this.st.alertDefaults = defs;
+        this.save();
+        this.syncAlertLines();
+        if (this.rightTab === 'alerts' && this.st.rightPanel) this.buildRightPanel();
+      },
+    });
+  }
+
+  private deleteAlert(id: string) {
+    this.st.alerts = this.st.alerts.filter((a) => a.id !== id);
+    this.save();
+    this.syncAlertLines();
+    if (this.rightTab === 'alerts' && this.st.rightPanel) this.buildRightPanel();
+  }
+
+  private syncAlertLines() {
+    const lines: AlertLine[] = this.st.alerts
+      .filter((a) => a.symbol === this.st.symbol)
+      .map((a) => ({ id: a.id, price: a.price, cond: a.cond === 'cross' ? 'above' : a.cond, active: a.active }));
+    this.chart.setAlerts(lines);
   }
 
   private buildAlertsPanel(rp: HTMLElement) {
-    rp.append(h('div', { class: 'panel-head' }, h('span', { class: 'panel-title' }, 'Alerts'), h('button', { class: 'icon-btn', title: 'Create alert', html: icon('plus'), onclick: () => this.openAlertDialog() })));
+    rp.append(h('div', { class: 'panel-head' },
+      h('span', { class: 'panel-title' }, 'Alerts'),
+      h('div', { class: 'panel-actions' },
+        h('button', { class: 'icon-btn', title: 'Create alert', html: icon('plus'), onclick: () => this.createAlert() }),
+        h('button', { class: 'icon-btn', title: 'Alerts menu', html: '⋯', onclick: (e: MouseEvent) => openMenu(e.currentTarget as HTMLElement, [
+          { label: 'Clear triggered alerts', onClick: () => { this.st.alerts = this.st.alerts.filter((a) => a.active); this.save(); this.syncAlertLines(); this.buildRightPanel(); } },
+          { label: 'Delete all alerts', danger: true, onClick: () => { if (!confirm('Delete all alerts?')) return; this.st.alerts = []; this.save(); this.syncAlertLines(); this.buildRightPanel(); } },
+        ]) }),
+      ),
+    ));
     const list = h('div', { class: 'al-list' });
-    if (!this.st.alerts.length) list.append(h('div', { class: 'search-empty' }, 'No alerts yet. Create one with the Alert button or Alt+A.'));
+    if (!this.st.alerts.length) list.append(h('div', { class: 'search-empty' }, 'No alerts yet. Hover the chart near the price axis and click + , or press Alt+A.'));
     for (const a of [...this.st.alerts].reverse()) {
-      list.append(h('div', { class: 'al-row' + (a.active ? '' : ' fired') },
-        h('div', {}, h('b', {}, a.symbol), h('div', { class: 'al-desc' }, `${a.cond === 'above' ? 'Crossing up' : 'Crossing down'} ${fmtPrice(a.price)}`)),
+      const { base, quote, ex } = pairLabel(a.symbol);
+      list.append(h('div', { class: 'al-row' + (a.active ? '' : ' fired'), onclick: () => a.symbol !== this.st.symbol && this.setSymbol(a.symbol) },
+        h('div', { class: 'al-main' },
+          h('div', { class: 'al-sym' }, exBadge(ex), h('b', {}, `${base}/${quote}`)),
+          h('div', { class: 'al-desc' }, `${COND_LABEL[a.cond]} ${fmtPrice(a.price)}${a.message ? ' · ' + a.message : ''}`),
+        ),
         h('span', { class: 'al-state' }, a.active ? 'Active' : 'Triggered'),
-        h('button', { class: 'wl-x', title: 'Delete', html: '&times;', onclick: () => {
-          this.st.alerts = this.st.alerts.filter((x) => x !== a);
-          this.save();
-          this.buildRightPanel();
-        } }),
+        h('button', { class: 'icon-btn', title: 'Edit', html: icon('edit'), onclick: (e: MouseEvent) => { e.stopPropagation(); this.editAlert(a); } }),
+        h('button', { class: 'wl-x', title: 'Delete', html: '&times;', onclick: (e: MouseEvent) => { e.stopPropagation(); this.deleteAlert(a.id); } }),
       ));
     }
     rp.append(list);
   }
 
-  private lastPrices = new Map<string, number>();
-
   private checkAlerts(symbol: string, price: number) {
     const prev = this.lastPrices.get(symbol);
     this.lastPrices.set(symbol, price);
     if (prev === undefined) return;
-    let fired = false;
+    let changed = false;
     for (const a of this.st.alerts) {
       if (!a.active || a.symbol !== symbol) continue;
-      if ((a.cond === 'above' && prev < a.price && price >= a.price) || (a.cond === 'below' && prev > a.price && price <= a.price)) {
-        a.active = false;
-        fired = true;
-        const msg = `${symbol} ${a.cond === 'above' ? 'crossed up' : 'crossed down'} ${fmtPrice(a.price)}`;
-        toast('🔔 ' + msg, 6000);
-        beep();
-        if ('Notification' in window && Notification.permission === 'granted') new Notification('FreeTrading alert', { body: msg });
-      }
+      const crossedUp = prev < a.price && price >= a.price;
+      const crossedDown = prev > a.price && price <= a.price;
+      const hit = a.cond === 'above' ? crossedUp : a.cond === 'below' ? crossedDown : crossedUp || crossedDown;
+      if (!hit) continue;
+      if (a.once) a.active = false;
+      a.triggeredAt = Date.now();
+      changed = true;
+      const { base, quote } = pairLabel(symbol);
+      const text = (a.message || `${base}/${quote} ${COND_LABEL[a.cond].toLowerCase()} {price}`).replace('{price}', fmtPrice(a.price));
+      if (a.popup) toast('🔔 ' + text, 7000);
+      if (a.notify) notify('FreeTrading alert', text);
+      playSound(a.sound, a.volume, a.repeat);
     }
-    if (fired) {
+    if (changed) {
       this.save();
+      this.syncAlertLines();
       if (this.rightTab === 'alerts' && this.st.rightPanel) this.buildRightPanel();
     }
   }
 
   private openShortcuts() {
     const rows: [string, string][] = [
-      ['Any letter', 'Symbol search'], ['/', 'Indicators'], ['Alt + T', 'Trend line'], ['Alt + H', 'Horizontal line'], ['Alt + V', 'Vertical line'],
-      ['Alt + F', 'Fib retracement'], ['Alt + A', 'Create alert'], ['Alt + S', 'Snapshot'], ['Alt + R', 'Reset chart view'], ['Ctrl + Z / Ctrl + Y', 'Undo / Redo'],
+      ['Any letter', 'Symbol search'], ['/', 'Indicators'], ['Right click', 'Context menu (colors, alerts, settings)'],
+      ['Alt + T', 'Trend line'], ['Alt + H', 'Horizontal line'], ['Alt + V', 'Vertical line'], ['Alt + F', 'Fib retracement'],
+      ['Alt + A', 'Create alert'], ['Alt + S', 'Snapshot'], ['Alt + R', 'Reset chart view'], ['Ctrl + Z / Ctrl + Y', 'Undo / Redo'],
       ['Delete', 'Remove selected drawing'], ['Esc', 'Cancel drawing / deselect'], ['+ / −', 'Zoom in / out'], ['Shift + F', 'Fullscreen'],
-      ['Mouse wheel', 'Zoom'], ['Drag price axis', 'Scale price'], ['Drag time axis', 'Scale time'], ['Double-click axis', 'Reset scale'],
+      ['Mouse wheel', 'Zoom'], ['Drag chart', 'Pan (content follows the cursor)'], ['Drag price / time axis', 'Scale'], ['Double-click axis', 'Reset scale'],
     ];
     const t = h('div', { class: 'shortcuts' });
     for (const [k, v] of rows) t.append(h('div', { class: 'sc-row' }, h('kbd', {}, k), h('span', {}, v)));
-    openModal('Keyboard shortcuts', t, { width: 420 });
+    openModal('Keyboard shortcuts', t, { width: 460 });
   }
 
   /* ================================================================ hotkeys */
@@ -969,7 +1037,7 @@ export class App {
           this.setActiveTool(map[kk]);
         } else if (kk === 'a') {
           e.preventDefault();
-          this.openAlertDialog();
+          this.createAlert();
         } else if (kk === 's') {
           e.preventDefault();
           this.snapshot();
@@ -998,24 +1066,8 @@ export class App {
         this.toggleFullscreen();
       } else if (/^[a-zA-Z0-9]$/.test(k) && !e.ctrlKey && !e.metaKey) {
         e.preventDefault();
-        this.openSymbolSearch(false, k.toUpperCase());
+        this.openSearch(false, k.toUpperCase());
       }
     });
-  }
-}
-
-function beep() {
-  try {
-    const ac = new AudioContext();
-    const o = ac.createOscillator();
-    const g = ac.createGain();
-    o.frequency.value = 880;
-    g.gain.setValueAtTime(0.15, ac.currentTime);
-    g.gain.exponentialRampToValueAtTime(0.001, ac.currentTime + 0.6);
-    o.connect(g).connect(ac.destination);
-    o.start();
-    o.stop(ac.currentTime + 0.6);
-  } catch {
-    /* ignore */
   }
 }

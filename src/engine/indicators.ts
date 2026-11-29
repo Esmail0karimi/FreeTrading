@@ -2,6 +2,8 @@ import type { Bar } from '../types';
 
 export type Series = (number | null)[];
 
+/* ------------------------------------------------------------------ math */
+
 export function sma(src: number[], len: number): Series {
   const out: Series = new Array(src.length).fill(null);
   let sum = 0;
@@ -9,6 +11,17 @@ export function sma(src: number[], len: number): Series {
     sum += src[i];
     if (i >= len) sum -= src[i - len];
     if (i >= len - 1) out[i] = sum / len;
+  }
+  return out;
+}
+
+export function wma(src: number[], len: number): Series {
+  const out: Series = new Array(src.length).fill(null);
+  const denom = (len * (len + 1)) / 2;
+  for (let i = len - 1; i < src.length; i++) {
+    let s = 0;
+    for (let j = 0; j < len; j++) s += src[i - j] * (len - j);
+    out[i] = s / denom;
   }
   return out;
 }
@@ -67,15 +80,15 @@ export function stdev(src: number[], len: number): Series {
 }
 
 export function rsi(src: number[], len: number): Series {
-  const gains: number[] = [0];
-  const losses: number[] = [0];
+  const gains: number[] = [];
+  const losses: number[] = [];
   for (let i = 1; i < src.length; i++) {
     const d = src[i] - src[i - 1];
     gains.push(Math.max(d, 0));
     losses.push(Math.max(-d, 0));
   }
-  const g = rma(gains.slice(1), len);
-  const l = rma(losses.slice(1), len);
+  const g = rma(gains, len);
+  const l = rma(losses, len);
   const out: Series = [null];
   for (let i = 0; i < g.length; i++) {
     const gv = g[i];
@@ -83,7 +96,7 @@ export function rsi(src: number[], len: number): Series {
     if (gv === null || lv === null) out.push(null);
     else out.push(lv === 0 ? 100 : gv === 0 ? 0 : 100 - 100 / (1 + gv / lv));
   }
-  return out;
+  return out.slice(0, src.length);
 }
 
 export function macd(src: number[], fast: number, slow: number, signal: number) {
@@ -92,10 +105,7 @@ export function macd(src: number[], fast: number, slow: number, signal: number) 
   const line: Series = src.map((_, i) => (f[i] !== null && s[i] !== null ? (f[i] as number) - (s[i] as number) : null));
   const start = line.findIndex((v) => v !== null);
   const sig: Series = new Array(src.length).fill(null);
-  if (start >= 0) {
-    const e = ema(line.slice(start) as number[], signal);
-    e.forEach((v, i) => (sig[start + i] = v));
-  }
+  if (start >= 0) ema(line.slice(start) as number[], signal).forEach((v, i) => (sig[start + i] = v));
   const hist: Series = line.map((v, i) => (v !== null && sig[i] !== null ? v - (sig[i] as number) : null));
   return { line, signal: sig, hist };
 }
@@ -129,26 +139,24 @@ export function vwap(bars: Bar[]): Series {
 }
 
 export function stoch(bars: Bar[], kLen: number, kSmooth: number, dLen: number) {
-  const raw: number[] = bars.map((_, i) => {
-    if (i < kLen - 1) return NaN;
+  const k: Series = new Array(bars.length).fill(null);
+  const d: Series = new Array(bars.length).fill(null);
+  const start = kLen - 1;
+  if (bars.length <= start) return { k, d };
+  const raw: number[] = [];
+  for (let i = start; i < bars.length; i++) {
     let hh = -Infinity;
     let ll = Infinity;
     for (let j = i - kLen + 1; j <= i; j++) {
       hh = Math.max(hh, bars[j].high);
       ll = Math.min(ll, bars[j].low);
     }
-    return hh === ll ? 50 : ((bars[i].close - ll) / (hh - ll)) * 100;
-  });
-  const start = kLen - 1;
-  const k: Series = new Array(bars.length).fill(null);
-  const d: Series = new Array(bars.length).fill(null);
-  if (bars.length > start) {
-    const ks = sma(raw.slice(start), kSmooth);
-    ks.forEach((v, i) => (k[start + i] = v));
-    const ks2 = ks.filter((v) => v !== null) as number[];
-    const off = start + ks.findIndex((v) => v !== null);
-    sma(ks2, dLen).forEach((v, i) => (d[off + i] = v));
+    raw.push(hh === ll ? 50 : ((bars[i].close - ll) / (hh - ll)) * 100);
   }
+  const ks = sma(raw, kSmooth);
+  ks.forEach((v, i) => (k[start + i] = v));
+  const off = ks.findIndex((v) => v !== null);
+  if (off >= 0) sma(ks.slice(off) as number[], dLen).forEach((v, i) => (d[start + off + i] = v));
   return { k, d };
 }
 
@@ -157,6 +165,63 @@ export function atr(bars: Bar[], len: number): Series {
     i === 0 ? b.high - b.low : Math.max(b.high - b.low, Math.abs(b.high - bars[i - 1].close), Math.abs(b.low - bars[i - 1].close)),
   );
   return rma(tr, len);
+}
+
+export function cci(bars: Bar[], len: number): Series {
+  const tp = bars.map((b) => (b.high + b.low + b.close) / 3);
+  const m = sma(tp, len);
+  return tp.map((v, i) => {
+    if (m[i] === null) return null;
+    let md = 0;
+    for (let j = i - len + 1; j <= i; j++) md += Math.abs(tp[j] - (m[i] as number));
+    md /= len;
+    return md === 0 ? 0 : (v - (m[i] as number)) / (0.015 * md);
+  });
+}
+
+export function williamsR(bars: Bar[], len: number): Series {
+  return bars.map((b, i) => {
+    if (i < len - 1) return null;
+    let hh = -Infinity;
+    let ll = Infinity;
+    for (let j = i - len + 1; j <= i; j++) {
+      hh = Math.max(hh, bars[j].high);
+      ll = Math.min(ll, bars[j].low);
+    }
+    return hh === ll ? -50 : ((hh - b.close) / (hh - ll)) * -100;
+  });
+}
+
+export function obv(bars: Bar[]): Series {
+  let v = 0;
+  return bars.map((b, i) => {
+    if (i > 0) v += b.close > bars[i - 1].close ? b.volume : b.close < bars[i - 1].close ? -b.volume : 0;
+    return v;
+  });
+}
+
+export function donchian(bars: Bar[], len: number) {
+  const upper: Series = [];
+  const lower: Series = [];
+  const basis: Series = [];
+  bars.forEach((_, i) => {
+    if (i < len - 1) {
+      upper.push(null);
+      lower.push(null);
+      basis.push(null);
+      return;
+    }
+    let hh = -Infinity;
+    let ll = Infinity;
+    for (let j = i - len + 1; j <= i; j++) {
+      hh = Math.max(hh, bars[j].high);
+      ll = Math.min(ll, bars[j].low);
+    }
+    upper.push(hh);
+    lower.push(ll);
+    basis.push((hh + ll) / 2);
+  });
+  return { upper, lower, basis };
 }
 
 export function heikinAshi(bars: Bar[]): Bar[] {
@@ -170,13 +235,62 @@ export function heikinAshi(bars: Bar[]): Bar[] {
   return out;
 }
 
-/* ------------------------------------------------------------------ indicator registry */
+/* ------------------------------------------------------------------ sources */
+
+export type Source = 'close' | 'open' | 'high' | 'low' | 'hl2' | 'hlc3' | 'ohlc4';
+export const SOURCES: Source[] = ['close', 'open', 'high', 'low', 'hl2', 'hlc3', 'ohlc4'];
+
+export function sourceOf(bars: Bar[], s: string | number | undefined): number[] {
+  switch (s) {
+    case 'open': return bars.map((b) => b.open);
+    case 'high': return bars.map((b) => b.high);
+    case 'low': return bars.map((b) => b.low);
+    case 'hl2': return bars.map((b) => (b.high + b.low) / 2);
+    case 'hlc3': return bars.map((b) => (b.high + b.low + b.close) / 3);
+    case 'ohlc4': return bars.map((b) => (b.open + b.high + b.low + b.close) / 4);
+    default: return bars.map((b) => b.close);
+  }
+}
+
+/* ------------------------------------------------------------------ registry */
+
+export type PlotType = 'line' | 'step' | 'area' | 'histogram' | 'columns' | 'circles' | 'cross';
+export type LineStyle = 'solid' | 'dashed' | 'dotted';
+export type ParamValue = number | string;
 
 export interface PlotDef {
   name: string;
   color: string;
-  kind: 'line' | 'histogram' | 'band';
+  /** negative color for histograms */
+  color2?: string;
+  kind: 'line' | 'histogram';
   width?: number;
+  type?: PlotType;
+}
+
+export interface ParamDef {
+  key: string;
+  label: string;
+  def: ParamValue;
+  type?: 'number' | 'source';
+  min?: number;
+  max?: number;
+  step?: number;
+}
+
+export interface LevelDef {
+  value: number;
+  color: string;
+  name?: string;
+}
+
+export interface FillDef {
+  /** fill between two plots (indexes) or two levels (indexes) */
+  between: 'plots' | 'levels';
+  a: number;
+  b: number;
+  color: string;
+  opacity: number;
 }
 
 export interface IndicatorDef {
@@ -184,42 +298,62 @@ export interface IndicatorDef {
   name: string;
   short: string;
   overlay: boolean;
-  params: { key: string; label: string; def: number; min?: number; max?: number; step?: number }[];
+  params: ParamDef[];
   plots: PlotDef[];
-  levels?: { value: number; color: string }[];
-  range?: [number, number];
-  compute(bars: Bar[], p: Record<string, number>): Series[];
+  levels?: LevelDef[];
+  fill?: FillDef;
+  compute(bars: Bar[], p: Record<string, ParamValue>): Series[];
 }
 
-const closeOf = (bars: Bar[]) => bars.map((b) => b.close);
+const n = (v: ParamValue) => (typeof v === 'number' ? v : parseFloat(v) || 0);
+const src = (def: ParamValue = 'close'): ParamDef => ({ key: 'source', label: 'Source', def, type: 'source' });
+const len = (def: number, label = 'Length'): ParamDef => ({ key: 'length', label, def, min: 1, max: 1000 });
 
 export const INDICATORS: IndicatorDef[] = [
   {
     id: 'sma', name: 'Moving Average', short: 'MA', overlay: true,
-    params: [{ key: 'length', label: 'Length', def: 20, min: 1, max: 500 }],
+    params: [len(20), src()],
     plots: [{ name: 'MA', color: '#2962ff', kind: 'line' }],
-    compute: (b, p) => [sma(closeOf(b), p.length)],
+    compute: (b, p) => [sma(sourceOf(b, p.source), n(p.length))],
   },
   {
     id: 'ema', name: 'Moving Average Exponential', short: 'EMA', overlay: true,
-    params: [{ key: 'length', label: 'Length', def: 50, min: 1, max: 500 }],
+    params: [len(50), src()],
     plots: [{ name: 'EMA', color: '#ff9800', kind: 'line' }],
-    compute: (b, p) => [ema(closeOf(b), p.length)],
+    compute: (b, p) => [ema(sourceOf(b, p.source), n(p.length))],
+  },
+  {
+    id: 'wma', name: 'Moving Average Weighted', short: 'WMA', overlay: true,
+    params: [len(20), src()],
+    plots: [{ name: 'WMA', color: '#e91e63', kind: 'line' }],
+    compute: (b, p) => [wma(sourceOf(b, p.source), n(p.length))],
   },
   {
     id: 'bb', name: 'Bollinger Bands', short: 'BB', overlay: true,
-    params: [
-      { key: 'length', label: 'Length', def: 20, min: 1, max: 500 },
-      { key: 'mult', label: 'StdDev', def: 2, min: 0.1, max: 10, step: 0.1 },
-    ],
+    params: [len(20), src(), { key: 'mult', label: 'StdDev', def: 2, min: 0.1, max: 10, step: 0.1 }],
     plots: [
       { name: 'Basis', color: '#f23645', kind: 'line' },
-      { name: 'Upper', color: '#2962ff', kind: 'band' },
-      { name: 'Lower', color: '#2962ff', kind: 'band' },
+      { name: 'Upper', color: '#2962ff', kind: 'line' },
+      { name: 'Lower', color: '#2962ff', kind: 'line' },
     ],
+    fill: { between: 'plots', a: 1, b: 2, color: '#2962ff', opacity: 0.06 },
     compute: (b, p) => {
-      const r = bollinger(closeOf(b), p.length, p.mult);
+      const r = bollinger(sourceOf(b, p.source), n(p.length), n(p.mult));
       return [r.mid, r.upper, r.lower];
+    },
+  },
+  {
+    id: 'donchian', name: 'Donchian Channels', short: 'DC', overlay: true,
+    params: [len(20)],
+    plots: [
+      { name: 'Upper', color: '#2962ff', kind: 'line' },
+      { name: 'Lower', color: '#2962ff', kind: 'line' },
+      { name: 'Basis', color: '#ff6d00', kind: 'line' },
+    ],
+    fill: { between: 'plots', a: 0, b: 1, color: '#2962ff', opacity: 0.05 },
+    compute: (b, p) => {
+      const r = donchian(b, n(p.length));
+      return [r.upper, r.lower, r.basis];
     },
   },
   {
@@ -229,34 +363,35 @@ export const INDICATORS: IndicatorDef[] = [
   },
   {
     id: 'rsi', name: 'Relative Strength Index', short: 'RSI', overlay: false,
-    params: [{ key: 'length', label: 'Length', def: 14, min: 1, max: 200 }],
+    params: [len(14), src()],
     plots: [{ name: 'RSI', color: '#7e57c2', kind: 'line' }],
-    levels: [{ value: 70, color: '#787b86' }, { value: 30, color: '#787b86' }],
-    range: [0, 100],
-    compute: (b, p) => [rsi(closeOf(b), p.length)],
+    levels: [{ value: 70, color: '#787b86', name: 'Upper' }, { value: 50, color: '#787b86', name: 'Middle' }, { value: 30, color: '#787b86', name: 'Lower' }],
+    fill: { between: 'levels', a: 0, b: 2, color: '#7e57c2', opacity: 0.08 },
+    compute: (b, p) => [rsi(sourceOf(b, p.source), n(p.length))],
   },
   {
     id: 'macd', name: 'MACD', short: 'MACD', overlay: false,
     params: [
-      { key: 'fast', label: 'Fast', def: 12, min: 1, max: 200 },
-      { key: 'slow', label: 'Slow', def: 26, min: 1, max: 200 },
-      { key: 'signal', label: 'Signal', def: 9, min: 1, max: 200 },
+      { key: 'fast', label: 'Fast length', def: 12, min: 1, max: 500 },
+      { key: 'slow', label: 'Slow length', def: 26, min: 1, max: 500 },
+      src(),
+      { key: 'signal', label: 'Signal smoothing', def: 9, min: 1, max: 200 },
     ],
     plots: [
-      { name: 'Histogram', color: '#26a69a', kind: 'histogram' },
+      { name: 'Histogram', color: '#26a69a', color2: '#ff5252', kind: 'histogram' },
       { name: 'MACD', color: '#2962ff', kind: 'line' },
       { name: 'Signal', color: '#ff6d00', kind: 'line' },
     ],
-    levels: [{ value: 0, color: '#787b86' }],
+    levels: [{ value: 0, color: '#787b86', name: 'Zero' }],
     compute: (b, p) => {
-      const r = macd(closeOf(b), p.fast, p.slow, p.signal);
+      const r = macd(sourceOf(b, p.source), n(p.fast), n(p.slow), n(p.signal));
       return [r.hist, r.line, r.signal];
     },
   },
   {
     id: 'stoch', name: 'Stochastic', short: 'Stoch', overlay: false,
     params: [
-      { key: 'k', label: '%K Length', def: 14, min: 1, max: 200 },
+      { key: 'k', label: '%K Length', def: 14, min: 1, max: 500 },
       { key: 'smooth', label: '%K Smoothing', def: 1, min: 1, max: 50 },
       { key: 'd', label: '%D Smoothing', def: 3, min: 1, max: 50 },
     ],
@@ -264,18 +399,39 @@ export const INDICATORS: IndicatorDef[] = [
       { name: '%K', color: '#2962ff', kind: 'line' },
       { name: '%D', color: '#ff6d00', kind: 'line' },
     ],
-    levels: [{ value: 80, color: '#787b86' }, { value: 20, color: '#787b86' }],
-    range: [0, 100],
+    levels: [{ value: 80, color: '#787b86', name: 'Upper' }, { value: 50, color: '#787b86', name: 'Middle' }, { value: 20, color: '#787b86', name: 'Lower' }],
+    fill: { between: 'levels', a: 0, b: 2, color: '#2196f3', opacity: 0.08 },
     compute: (b, p) => {
-      const r = stoch(b, p.k, p.smooth, p.d);
+      const r = stoch(b, n(p.k), n(p.smooth), n(p.d));
       return [r.k, r.d];
     },
   },
   {
+    id: 'cci', name: 'Commodity Channel Index', short: 'CCI', overlay: false,
+    params: [len(20)],
+    plots: [{ name: 'CCI', color: '#2196f3', kind: 'line' }],
+    levels: [{ value: 100, color: '#787b86', name: 'Upper' }, { value: 0, color: '#787b86', name: 'Middle' }, { value: -100, color: '#787b86', name: 'Lower' }],
+    fill: { between: 'levels', a: 0, b: 2, color: '#2196f3', opacity: 0.08 },
+    compute: (b, p) => [cci(b, n(p.length))],
+  },
+  {
+    id: 'willr', name: 'Williams %R', short: '%R', overlay: false,
+    params: [len(14)],
+    plots: [{ name: '%R', color: '#7e57c2', kind: 'line' }],
+    levels: [{ value: -20, color: '#787b86', name: 'Upper' }, { value: -50, color: '#787b86', name: 'Middle' }, { value: -80, color: '#787b86', name: 'Lower' }],
+    fill: { between: 'levels', a: 0, b: 2, color: '#7e57c2', opacity: 0.08 },
+    compute: (b, p) => [williamsR(b, n(p.length))],
+  },
+  {
     id: 'atr', name: 'Average True Range', short: 'ATR', overlay: false,
-    params: [{ key: 'length', label: 'Length', def: 14, min: 1, max: 200 }],
+    params: [len(14)],
     plots: [{ name: 'ATR', color: '#b71c1c', kind: 'line' }],
-    compute: (b, p) => [atr(b, p.length)],
+    compute: (b, p) => [atr(b, n(p.length))],
+  },
+  {
+    id: 'obv', name: 'On Balance Volume', short: 'OBV', overlay: false, params: [],
+    plots: [{ name: 'OBV', color: '#2962ff', kind: 'line' }],
+    compute: (b) => [obv(b)],
   },
 ];
 

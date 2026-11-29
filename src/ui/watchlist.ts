@@ -1,0 +1,284 @@
+import { pairLabel } from '../data/exchange';
+import type { Ticker } from '../types';
+import { icon } from './icons';
+import { exBadge, fmtPct, fmtPrice, h, openContextMenu, openMenu, toast, type MenuItem } from './dom';
+
+/** Watchlist items: symbol ids ("EX:SYM") or section headers ("###Name"). */
+export interface Watchlist {
+  id: string;
+  name: string;
+  items: string[];
+  collapsed?: string[];
+}
+
+export const SECTION = '###';
+
+export function isSection(item: string) {
+  return item.startsWith(SECTION);
+}
+
+export interface WatchlistHost {
+  lists(): Watchlist[];
+  activeId(): string;
+  setActive(id: string): void;
+  currentSymbol(): string;
+  ticker(id: string): Ticker | undefined;
+  openSymbol(id: string): void;
+  openAddSymbol(): void;
+  changed(): void;
+}
+
+let drag: { from: number } | null = null;
+
+export function renderWatchlistPanel(rp: HTMLElement, host: WatchlistHost): HTMLElement {
+  const list = host.lists().find((l) => l.id === host.activeId()) ?? host.lists()[0];
+  const nameBtn = h('button', { class: 'wl-name', title: 'Switch watchlist', onclick: () => openListMenu(nameBtn, host, () => rerender()) },
+    h('span', {}, list.name), h('span', { class: 'wl-caret', html: icon('chevron') }));
+  const head = h('div', { class: 'panel-head' },
+    nameBtn,
+    h('div', { class: 'panel-actions' },
+      h('button', { class: 'icon-btn', title: 'Add symbol', html: icon('plus'), onclick: () => host.openAddSymbol() }),
+      h('button', { class: 'icon-btn', title: 'Add section', html: icon('folder'), onclick: () => addSection(list, host, () => rerender()) }),
+      h('button', { class: 'icon-btn', title: 'Watchlist menu', html: '⋯', onclick: (e: MouseEvent) => openListMenu(e.currentTarget as HTMLElement, host, () => rerender()) }),
+    ),
+  );
+  const cols = h('div', { class: 'wl-cols' }, h('span', {}, 'Symbol'), h('span', {}, 'Last'), h('span', {}, 'Chg%'), h('span', {}));
+  const body = h('div', { class: 'wl-list' });
+  const rerender = () => {
+    rp.innerHTML = '';
+    renderWatchlistPanel(rp, host);
+  };
+
+  let collapsedSection = false;
+  list.items.forEach((item, idx) => {
+    if (isSection(item)) {
+      const name = item.slice(SECTION.length);
+      const collapsed = list.collapsed?.includes(item) ?? false;
+      collapsedSection = collapsed;
+      const row = h('div', { class: 'wl-section' + (collapsed ? ' collapsed' : ''), draggable: 'true' },
+        h('span', { class: 'wl-sec-caret', html: icon('chevron') }),
+        h('span', { class: 'wl-sec-name' }, name),
+        h('span', { class: 'wl-sec-count' }, String(countInSection(list.items, idx))),
+      );
+      row.addEventListener('click', () => {
+        list.collapsed ??= [];
+        if (collapsed) list.collapsed = list.collapsed.filter((x) => x !== item);
+        else list.collapsed.push(item);
+        host.changed();
+        rerender();
+      });
+      row.addEventListener('contextmenu', (e) => {
+        e.preventDefault();
+        openContextMenu(e.clientX, e.clientY, [
+          { label: 'Rename section', icon: icon('edit'), onClick: () => {
+            const n = prompt('Section name', name);
+            if (!n) return;
+            list.items[idx] = SECTION + n;
+            host.changed();
+            rerender();
+          } },
+          { label: 'Remove section (keep symbols)', icon: icon('close'), onClick: () => {
+            list.items.splice(idx, 1);
+            host.changed();
+            rerender();
+          } },
+          { label: 'Remove section and its symbols', danger: true, icon: icon('trash'), onClick: () => {
+            const n = countInSection(list.items, idx);
+            list.items.splice(idx, n + 1);
+            host.changed();
+            rerender();
+          } },
+        ]);
+      });
+      bindDrag(row, idx, list, host, rerender);
+      body.append(row);
+      return;
+    }
+    if (collapsedSection) return;
+    const t = host.ticker(item);
+    const { base, quote, ex } = pairLabel(item);
+    const row = h('div', { class: 'wl-row' + (item === host.currentSymbol() ? ' active' : ''), draggable: 'true', onclick: () => host.openSymbol(item) },
+      h('span', { class: 'wl-sym' }, exBadge(ex), h('b', {}, base), h('small', {}, quote)),
+      h('span', { class: 'wl-last' }, t ? fmtPrice(t.last) : '—'),
+      h('span', { class: 'wl-chg ' + (t ? (t.changePct >= 0 ? 'up' : 'down') : '') }, t ? fmtPct(t.changePct) : ''),
+      h('button', { class: 'wl-x', title: 'Remove', html: '&times;', onclick: (e: MouseEvent) => {
+        e.stopPropagation();
+        list.items.splice(idx, 1);
+        host.changed();
+        rerender();
+      } }),
+    );
+    row.dataset.sym = item;
+    row.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      const sections = list.items.filter(isSection);
+      const others = host.lists().filter((l) => l.id !== list.id);
+      openContextMenu(e.clientX, e.clientY, [
+        { label: 'Open chart', onClick: () => host.openSymbol(item) },
+        ...(sections.length ? [{ label: 'Move to section', submenu: sections.map((s) => ({ label: s.slice(SECTION.length), onClick: () => {
+          list.items.splice(idx, 1);
+          const si = list.items.indexOf(s);
+          list.items.splice(si + 1, 0, item);
+          host.changed();
+          rerender();
+        } })) } as MenuItem] : []),
+        ...(others.length ? [{ label: 'Copy to watchlist', submenu: others.map((o) => ({ label: o.name, onClick: () => {
+          if (!o.items.includes(item)) o.items.push(item);
+          host.changed();
+          toast(`Added to "${o.name}"`);
+        } })) } as MenuItem] : []),
+        { separator: true },
+        { label: 'Remove from watchlist', danger: true, icon: icon('trash'), onClick: () => {
+          list.items.splice(idx, 1);
+          host.changed();
+          rerender();
+        } },
+      ]);
+    });
+    bindDrag(row, idx, list, host, rerender);
+    body.append(row);
+  });
+  if (!list.items.length) body.append(h('div', { class: 'search-empty' }, 'This watchlist is empty. Click + to add symbols.'));
+  rp.append(head, cols, body);
+  return body;
+}
+
+function countInSection(items: string[], secIdx: number): number {
+  let n = 0;
+  for (let i = secIdx + 1; i < items.length && !isSection(items[i]); i++) n++;
+  return n;
+}
+
+function bindDrag(row: HTMLElement, idx: number, list: Watchlist, host: WatchlistHost, rerender: () => void) {
+  row.addEventListener('dragstart', (e) => {
+    drag = { from: idx };
+    row.classList.add('dragging');
+    e.dataTransfer?.setData('text/plain', String(idx));
+  });
+  row.addEventListener('dragend', () => {
+    drag = null;
+    row.classList.remove('dragging');
+  });
+  row.addEventListener('dragover', (e) => {
+    if (!drag) return;
+    e.preventDefault();
+    const r = row.getBoundingClientRect();
+    row.classList.toggle('drop-before', e.clientY < r.top + r.height / 2);
+    row.classList.toggle('drop-after', e.clientY >= r.top + r.height / 2);
+  });
+  row.addEventListener('dragleave', () => row.classList.remove('drop-before', 'drop-after'));
+  row.addEventListener('drop', (e) => {
+    e.preventDefault();
+    row.classList.remove('drop-before', 'drop-after');
+    if (!drag) return;
+    const r = row.getBoundingClientRect();
+    let to = idx + (e.clientY >= r.top + r.height / 2 ? 1 : 0);
+    const from = drag.from;
+    const [moved] = list.items.splice(from, 1);
+    if (from < to) to--;
+    list.items.splice(to, 0, moved);
+    drag = null;
+    host.changed();
+    rerender();
+  });
+}
+
+function addSection(list: Watchlist, host: WatchlistHost, rerender: () => void) {
+  const n = prompt('Section name', 'New section');
+  if (!n) return;
+  list.items.push(SECTION + n);
+  host.changed();
+  rerender();
+}
+
+function openListMenu(anchor: HTMLElement, host: WatchlistHost, rerender: () => void) {
+  const lists = host.lists();
+  const cur = lists.find((l) => l.id === host.activeId())!;
+  const items: MenuItem[] = [
+    { label: 'Watchlists', header: true },
+    ...lists.map((l) => ({ label: `${l.name}  (${l.items.filter((x) => !isSection(x)).length})`, active: l.id === cur.id, onClick: () => {
+      host.setActive(l.id);
+      rerender();
+    } })),
+    { separator: true },
+    { label: 'Create new list…', icon: icon('plus'), onClick: () => {
+      const n = prompt('Watchlist name', 'My list');
+      if (!n) return;
+      const nl: Watchlist = { id: Math.random().toString(36).slice(2, 10), name: n, items: [] };
+      lists.push(nl);
+      host.setActive(nl.id);
+      host.changed();
+      rerender();
+    } },
+    { label: 'Add section…', icon: icon('folder'), onClick: () => addSection(cur, host, rerender) },
+    { label: 'Rename list…', icon: icon('edit'), onClick: () => {
+      const n = prompt('Watchlist name', cur.name);
+      if (!n) return;
+      cur.name = n;
+      host.changed();
+      rerender();
+    } },
+    { label: 'Make a copy', icon: icon('copy'), onClick: () => {
+      const nl: Watchlist = { id: Math.random().toString(36).slice(2, 10), name: cur.name + ' (copy)', items: [...cur.items] };
+      lists.push(nl);
+      host.setActive(nl.id);
+      host.changed();
+      rerender();
+    } },
+    { label: 'Sort by symbol', onClick: () => sortList(cur, (a, b) => a.localeCompare(b), host, rerender) },
+    { label: 'Sort by change %', onClick: () => sortList(cur, (a, b) => (host.ticker(b)?.changePct ?? 0) - (host.ticker(a)?.changePct ?? 0), host, rerender) },
+    { label: 'Clear list', icon: icon('trash'), onClick: () => {
+      if (!confirm(`Remove all symbols from "${cur.name}"?`)) return;
+      cur.items = [];
+      host.changed();
+      rerender();
+    } },
+  ];
+  if (lists.length > 1) {
+    items.push({ label: 'Delete list', danger: true, icon: icon('trash'), onClick: () => {
+      if (!confirm(`Delete watchlist "${cur.name}"?`)) return;
+      const i = lists.indexOf(cur);
+      lists.splice(i, 1);
+      host.setActive(lists[0].id);
+      host.changed();
+      rerender();
+    } });
+  }
+  openMenu(anchor, items);
+}
+
+/** sort symbols within each section, keeping section order */
+function sortList(list: Watchlist, cmp: (a: string, b: string) => number, host: WatchlistHost, rerender: () => void) {
+  const out: string[] = [];
+  let buf: string[] = [];
+  const flush = () => {
+    out.push(...buf.sort(cmp));
+    buf = [];
+  };
+  for (const it of list.items) {
+    if (isSection(it)) {
+      flush();
+      out.push(it);
+    } else buf.push(it);
+  }
+  flush();
+  list.items = out;
+  host.changed();
+  rerender();
+}
+
+export function updateWatchRow(list: HTMLElement | undefined, t: Ticker & { id: string }) {
+  const row = list?.querySelector(`[data-sym="${CSS.escape(t.id)}"]`);
+  if (!row) return;
+  const last = row.querySelector('.wl-last') as HTMLElement;
+  const prev = parseFloat(last.textContent!.replace(/,/g, ''));
+  last.textContent = fmtPrice(t.last);
+  if (!isNaN(prev) && prev !== t.last) {
+    last.classList.remove('flash-up', 'flash-down');
+    void last.offsetWidth;
+    last.classList.add(t.last > prev ? 'flash-up' : 'flash-down');
+  }
+  const chg = row.querySelector('.wl-chg') as HTMLElement;
+  chg.textContent = fmtPct(t.changePct);
+  chg.className = 'wl-chg ' + (t.changePct >= 0 ? 'up' : 'down');
+}
