@@ -213,7 +213,7 @@ export class Chart {
   private dpr = 1;
   private W = 0;
   private H = 0;
-  private axisW = 82;
+  private axisW = 68;
 
   private bars: Bar[] = [];
   private displayBars: Bar[] = [];
@@ -439,7 +439,6 @@ export class Chart {
       return;
     }
     this.bars = add.concat(this.bars);
-    this.rightOffset -= add.length;
     this.recomputeAll();
     this.invalidate();
   }
@@ -787,6 +786,11 @@ export class Chart {
     return p.toFixed(this.decimals);
   }
 
+  private axisPrice(p: number): string {
+    const decimals = Math.abs(p) >= 1000 ? 0 : this.decimals;
+    return p.toLocaleString('en-US', { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
+  }
+
   /* ================================================================ layout */
 
   private makePane(id: string, stretch: number): Pane {
@@ -903,8 +907,8 @@ export class Chart {
 
     const last = this.bars[this.bars.length - 1];
     ctx.font = `12px ${FONT}`;
-    const sample = last ? this.fmt(last.high * 1.1) : '0000.00';
-    const need = Math.ceil(ctx.measureText(sample).width) + 22;
+    const sample = last ? this.axisPrice(last.high * 1.1) : '00000';
+    const need = Math.ceil(ctx.measureText(sample).width) + 14;
     if (Math.abs(need - this.axisW) > 2) this.axisW = Math.max(56, need);
 
     const [from, to] = this.visibleRange();
@@ -1008,7 +1012,7 @@ export class Chart {
   /* ---------- panes ---------- */
 
   private priceTicks(pane: Pane): number[] {
-    const n = Math.max(2, Math.floor(pane.h / 36));
+    const n = Math.max(2, Math.floor(pane.h / 28));
     if (pane.id === 'main' && this.logScale) {
       const lo = Math.exp(pane.min);
       const hi = Math.exp(pane.max);
@@ -1403,7 +1407,7 @@ export class Chart {
     for (const v of this.priceTicks(pane)) {
       const y = this.priceToY(v, pane);
       if (y < pane.top + 8 || y > pane.top + pane.h - 8) continue;
-      ctx.fillText(isMain ? v.toFixed(this.decimals) : formatIndicatorValue(v), this.plotW + 8, y);
+      ctx.fillText(isMain ? this.axisPrice(v) : formatIndicatorValue(v), this.plotW + 5, y);
     }
 
     if (isMain) {
@@ -1666,13 +1670,10 @@ export class Chart {
       (e) => {
         e.preventDefault();
         const { x } = this.pos(e);
-        if (e.ctrlKey || Math.abs(e.deltaY) >= Math.abs(e.deltaX)) {
-          this.zoomAt(Math.exp(-e.deltaY * (e.deltaMode === 1 ? 0.05 : 0.0015)), x > this.plotW ? this.plotW : x);
-        } else {
-          this.rightOffset -= e.deltaX / this.spacing;
-          this.clampOffset();
-          this.invalidate();
-        }
+        const rawDelta = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
+        const delta = e.deltaMode === 1 ? rawDelta * 16 : e.deltaMode === 2 ? rawDelta * this.H : rawDelta;
+        const factor = Math.exp(Math.max(-0.25, Math.min(0.25, -delta * 0.001)));
+        this.zoomAt(factor, x > this.plotW ? this.plotW : x);
       },
       { passive: false },
     );
@@ -1705,11 +1706,8 @@ export class Chart {
       if (this.drag?.kind === 'create') {
         if (this.drag.d.type === 'channel') {
           if (this.drag.stage === 1) {
-            this.drag.d.pts[1] = this.pointAt(x, y);
-            this.drag.stage = 2;
-          } else if (this.drag.stage === 3) {
             this.drag.d.pts[2] = this.pointAt(x, y);
-            this.drag.stage = 4;
+            this.drag.stage = 2;
           }
           this.drag.x = x;
           this.drag.y = y;
@@ -1843,7 +1841,7 @@ export class Chart {
           case 'create': {
             const point = this.pointAt(x, y);
             if (dr.d.type !== 'channel' || dr.stage === 0) dr.d.pts[1] = point;
-            else if (dr.d.type === 'channel' && (dr.stage === 2 || dr.stage === 4)) dr.d.pts[2] = point;
+            else if (dr.d.type === 'channel' && dr.stage === 2) dr.d.pts[2] = point;
             if (Math.hypot(x - dr.x, y - dr.y) > 4) dr.moved = true;
             break;
           }
@@ -1883,11 +1881,7 @@ export class Chart {
       if (dr.kind === 'create') {
         if (dr.d.type === 'channel') {
           if (dr.stage === 0) dr.stage = 1;
-          else if (dr.stage === 2) {
-            if (dr.moved) this.finishCreate(dr.d);
-            else dr.stage = 3;
-          }
-          else if (dr.stage === 4) this.finishCreate(dr.d);
+          else if (dr.stage === 2) this.finishCreate(dr.d);
           dr.moved = false;
         } else if (dr.moved) this.finishCreate(dr.d);
         return;
