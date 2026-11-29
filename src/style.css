@@ -7,7 +7,7 @@
   --left-w: 52px;
   --rightbar-w: 46px;
   --panel-w: 300px;
-  --gap: 4px;
+  --gap: 0px;
 }
 
 [data-theme='dark'] {
@@ -99,7 +99,7 @@ select:focus {
 .main-row {
   flex: 1;
   display: flex;
-  gap: var(--gap);
+  gap: 0;
   min-height: 0;
 }
 .center-col {
@@ -108,7 +108,7 @@ select:focus {
   flex-direction: column;
   min-width: 0;
   background: var(--pane-bg);
-  border-radius: 6px;
+  border-radius: 0;
   overflow: hidden;
 }
 .chart-area {
@@ -546,7 +546,7 @@ select:focus {
   width: var(--panel-w);
   flex: none;
   background: var(--panel-bg);
-  border-radius: 6px;
+  border-radius: 0;
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -762,6 +762,18 @@ select:focus {
   font-size: 12px;
   font-weight: 600;
 }
+.wl-section-rows {
+  display: block;
+  max-height: 10000px;
+  opacity: 1;
+  overflow: hidden;
+  transition: max-height 0.24s ease, opacity 0.18s ease;
+}
+.wl-section-rows.collapsed {
+  max-height: 0;
+  opacity: 0;
+  pointer-events: none;
+}
 .wl-section:hover {
   background: var(--hover);
 }
@@ -817,9 +829,10 @@ select:focus {
 .panel-resizer {
   position: relative;
   z-index: 4;
-  width: 5px;
-  flex: 0 0 5px;
-  margin: 0 -2px;
+  width: 1px;
+  flex: 0 0 1px;
+  margin: 0;
+  background: var(--border);
   cursor: col-resize;
   touch-action: none;
 }
@@ -827,6 +840,14 @@ select:focus {
 .panel-resizer.active {
   background: var(--accent);
   opacity: 0.55;
+}
+.panel-resizer::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -4px;
+  width: 9px;
 }
 body.resizing {
   cursor: col-resize !important;
@@ -1281,6 +1302,29 @@ body.resizing * {
   height: 28px;
   padding: 0 10px;
   font-size: 12px;
+}
+.fill-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 4px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.fill-toggle input {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+.audio-file {
+  display: none;
+}
+.audio-name {
+  max-width: 110px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .shortcuts {
   padding: 0 20px 16px;

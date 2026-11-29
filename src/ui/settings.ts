@@ -130,10 +130,11 @@ export function openIndicatorSettings(chart: Chart, uid: string) {
   const levels: LevelStyle[] = (inst.levelStyles ?? defaultLevelStyles(inst.defId)).map((l) => ({ ...l }));
   let fillColor = inst.fillColor ?? def.fill?.color ?? '#2962ff';
   let fillOpacity = inst.fillOpacity ?? def.fill?.opacity ?? 0.1;
-  const original: Partial<IndicatorInstance> = JSON.parse(JSON.stringify({ params: inst.params, plotStyles: plots, levelStyles: levels, fillColor, fillOpacity }));
+  let fillVisible = inst.fillVisible ?? true;
+  const original: Partial<IndicatorInstance> = JSON.parse(JSON.stringify({ params: inst.params, plotStyles: plots, levelStyles: levels, fillColor, fillOpacity, fillVisible }));
 
   const preview = () => {
-    Object.assign(inst, { params: { ...params }, plotStyles: plots.map((p) => ({ ...p })), levelStyles: levels.map((l) => ({ ...l })), fillColor, fillOpacity });
+    Object.assign(inst, { params: { ...params }, plotStyles: plots.map((p) => ({ ...p })), levelStyles: levels.map((l) => ({ ...l })), fillColor, fillOpacity, fillVisible });
     chart.refreshIndicator(uid);
   };
 
@@ -181,6 +182,7 @@ export function openIndicatorSettings(chart: Chart, uid: string) {
     });
     if (def.fill) {
       out.push(h('div', { class: 'form-section' }, 'Background fill'));
+      out.push(checkRow('Show background fill', fillVisible, (v) => { fillVisible = v; preview(); }));
       out.push(colorRow('Fill color', fillColor, (c) => { fillColor = c; preview(); }));
       out.push(numberRow('Fill opacity %', Math.round(fillOpacity * 100), (n) => { fillOpacity = Math.max(0, Math.min(100, n)) / 100; preview(); }, { min: 0, max: 100 }));
     }
@@ -228,7 +230,7 @@ export function openIndicatorSettings(chart: Chart, uid: string) {
     h('button', { class: 'btn', onclick: () => m.close() }, 'Cancel'),
     h('button', { class: 'btn primary', onclick: () => {
       committed = true;
-      const final = { params: { ...params }, plotStyles: plots.map((p) => ({ ...p })), levelStyles: levels.map((l) => ({ ...l })), fillColor, fillOpacity };
+      const final = { params: { ...params }, plotStyles: plots.map((p) => ({ ...p })), levelStyles: levels.map((l) => ({ ...l })), fillColor, fillOpacity, fillVisible };
       Object.assign(inst, original);
       chart.updateIndicator(uid, final);
       m.close();

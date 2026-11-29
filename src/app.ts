@@ -103,6 +103,7 @@ export class App {
     this.buildShell();
     this.chart = new Chart(this.el.chart);
     this.chart.onChange = () => this.persistChart();
+    window.addEventListener('pagehide', () => this.saveNow());
     this.chart.onToolReset = () => this.setActiveTool('cursor');
     this.chart.onIndicatorAction = (uid, act) =>
       act === 'remove' ? this.chart.removeIndicator(uid) : act === 'hide' ? this.chart.toggleIndicator(uid) : openIndicatorSettings(this.chart, uid);
@@ -382,15 +383,21 @@ export class App {
   private openDrawingSettings(d: Drawing) {
     const colors = ['#2962ff', '#f23645', '#089981', '#ff9800', '#9c27b0', '#00bcd4', '#787b86', '#ffffff', '#000000'];
     const sw = h('div', { class: 'swatches big' });
-    for (const c of colors) sw.append(h('button', { class: 'swatch' + (d.color === c ? ' active' : ''), style: { background: c }, onclick: () => { this.chart.updateSelected({ color: c }); m.close(); this.openDrawingSettings(d); } }));
-    const custom = h('input', { type: 'color', value: d.color, oninput: () => this.chart.updateSelected({ color: (custom as HTMLInputElement).value }) }) as HTMLInputElement;
+    for (const c of colors) sw.append(h('button', { class: 'swatch' + (d.color === c ? ' active' : ''), style: { background: c }, onclick: () => { this.chart.updateSelected({ color: c }); this.chart.setDrawingStyle(d.type, { color: c }); m.close(); this.openDrawingSettings(d); } }));
+    const custom = h('input', { type: 'color', value: d.color, oninput: () => { const color = (custom as HTMLInputElement).value; this.chart.updateSelected({ color }); this.chart.setDrawingStyle(d.type, { color }); } }) as HTMLInputElement;
     const widths = h('div', { class: 'widths' });
-    for (const w of [1, 2, 3, 4]) widths.append(h('button', { class: 'wbtn' + (d.width === w ? ' active' : ''), onclick: () => { this.chart.updateSelected({ width: w }); m.close(); this.openDrawingSettings(d); } }, h('span', { style: { height: w + 'px' } })));
+    for (const w of [1, 2, 3, 4]) widths.append(h('button', { class: 'wbtn' + (d.width === w ? ' active' : ''), onclick: () => { this.chart.updateSelected({ width: w }); this.chart.setDrawingStyle(d.type, { width: w }); m.close(); this.openDrawingSettings(d); } }, h('span', { style: { height: w + 'px' } })));
+    const fill = h('input', { type: 'checkbox', checked: d.fill !== false, onchange: () => {
+      const value = (fill as HTMLInputElement).checked;
+      this.chart.updateSelected({ fill: value });
+      this.chart.setDrawingStyle(d.type, { fill: value });
+    } }) as HTMLInputElement;
     const body = h('div', { class: 'form' },
       h('div', { class: 'form-section' }, 'Color'),
       h('div', { class: 'form-row' }, sw, custom),
       h('div', { class: 'form-section' }, 'Width'),
       widths,
+      ...(d.type === 'fib' || d.type === 'channel' || d.type === 'rect' ? [h('div', { class: 'form-section' }, 'Background'), h('label', { class: 'form-row check' }, fill, h('span', {}, 'Show background fill'))] : []),
       ...(d.type === 'text' ? [h('div', { class: 'form-section' }, 'Text'), h('button', { class: 'btn', onclick: () => { const t = prompt('Text', d.text ?? ''); if (t !== null) this.chart.updateSelected({ text: t }); } }, 'Edit text…')] : []),
     );
     const m = openModal(TOOL_NAMES[d.type], body, { width: 360 });
@@ -405,7 +412,7 @@ export class App {
       ['cursor'],
       ['trend', 'ray', 'extended', 'arrow', 'hline', 'hray', 'vline', 'cross'],
       ['fib'],
-      ['rect', 'brush'],
+      ['rect', 'brush', 'channel'],
       ['text'],
       ['long', 'short'],
       ['measure'],
@@ -468,11 +475,12 @@ export class App {
     if (!d) return;
     const colors = ['#2962ff', '#f23645', '#089981', '#ff9800', '#9c27b0', '#00bcd4', '#787b86'];
     const sw = h('div', { class: 'swatches' });
-    for (const c of colors) sw.append(h('button', { class: 'swatch' + (d.color === c ? ' active' : ''), style: { background: c }, title: c, onclick: () => { this.chart.updateSelected({ color: c }); this.renderDrawingBar(this.chart.getSelected()); } }));
+    for (const c of colors) sw.append(h('button', { class: 'swatch' + (d.color === c ? ' active' : ''), style: { background: c }, title: c, onclick: () => { this.chart.updateSelected({ color: c }); this.chart.setDrawingStyle(d.type, { color: c }); this.renderDrawingBar(this.chart.getSelected()); } }));
     const widths = h('div', { class: 'widths' });
-    for (const w of [1, 2, 3, 4]) widths.append(h('button', { class: 'wbtn' + (d.width === w ? ' active' : ''), title: `${w}px`, onclick: () => { this.chart.updateSelected({ width: w }); this.renderDrawingBar(this.chart.getSelected()); } }, h('span', { style: { height: w + 'px' } })));
+    for (const w of [1, 2, 3, 4]) widths.append(h('button', { class: 'wbtn' + (d.width === w ? ' active' : ''), title: `${w}px`, onclick: () => { this.chart.updateSelected({ width: w }); this.chart.setDrawingStyle(d.type, { width: w }); this.renderDrawingBar(this.chart.getSelected()); } }, h('span', { style: { height: w + 'px' } })));
     const items: HTMLElement[] = [h('span', { class: 'db-name' }, TOOL_NAMES[d.type]), sw, widths];
     if (d.type === 'text') items.push(h('button', { class: 'hbtn', onclick: () => { const t = prompt('Text', d.text ?? ''); if (t !== null) this.chart.updateSelected({ text: t }); } }, 'Edit text'));
+    if (d.type === 'fib' || d.type === 'channel' || d.type === 'rect') items.push(h('label', { class: 'fill-toggle' }, h('input', { type: 'checkbox', checked: d.fill !== false, onchange: (e: Event) => { this.chart.updateSelected({ fill: (e.currentTarget as HTMLInputElement).checked }); } }), h('span', {}, 'Fill')));
     if (d.type === 'hline' || d.type === 'hray') items.push(h('button', { class: 'hbtn', title: 'Create alert at this level', html: icon('bellPlus'), onclick: () => this.createAlert(d.pts[0].p) }));
     items.push(
       h('button', { class: 'hbtn icon-only', title: 'Settings', html: icon('settings'), onclick: () => this.openDrawingSettings(d) }),
@@ -691,7 +699,10 @@ export class App {
     }
     if (restoreState) {
       const saved = this.st.charts[symbol] ?? this.st.charts['*'];
-      this.chart.setState(saved ?? { drawings: [], indicators: [] });
+      this.chart.setState({
+        ...(saved ?? { drawings: [], indicators: [] }),
+        drawingStyles: this.st.charts['*']?.drawingStyles ?? saved?.drawingStyles,
+      });
       if (!saved) this.chart.addIndicator('ema', { length: 50 }, false);
     }
     const { base, quote, ex } = pairLabel(symbol);
@@ -727,7 +738,11 @@ export class App {
   private subscribeWatchlist() {
     this.unsubTickers.forEach((u) => u());
     this.unsubTickers = [];
-    const ids = new Set<string>([this.st.symbol, ...this.activeList().items.filter((x) => !isSection(x))]);
+    const ids = new Set<string>([
+      this.st.symbol,
+      ...this.activeList().items.filter((x) => !isSection(x)),
+      ...this.st.alerts.filter((a) => a.active).map((a) => a.symbol),
+    ]);
     for (const id of ids) {
       this.unsubTickers.push(this.feed.subscribeTicker(id, (t) => {
         const ft: FeedTicker = { ...t, id, ex: parseSym(id).ex };
@@ -759,10 +774,25 @@ export class App {
     }, 200);
   }
 
+  private saveNow() {
+    if (this.saveTimer !== null) clearTimeout(this.saveTimer);
+    this.saveTimer = null;
+    try {
+      if (this.chart) {
+        const state = this.chart.getState();
+        this.st.charts[this.st.symbol] = state;
+        this.st.charts['*'] = { drawings: [], indicators: state.indicators, style: state.style, drawingStyles: state.drawingStyles };
+      }
+      localStorage.setItem(STORE_KEY, JSON.stringify(this.st));
+    } catch (e) {
+      console.warn('save failed', e);
+    }
+  }
+
   private persistChart() {
     const s = this.chart.getState();
     this.st.charts[this.st.symbol] = s;
-    this.st.charts['*'] = { drawings: [], indicators: s.indicators, style: s.style };
+    this.st.charts['*'] = { drawings: [], indicators: s.indicators, style: s.style, drawingStyles: s.drawingStyles };
     this.save();
   }
 

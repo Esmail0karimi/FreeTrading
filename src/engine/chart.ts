@@ -2,7 +2,7 @@ import type { Bar, ChartType } from '../types';
 import { heikinAshi, indicatorDef, type LineStyle, type ParamValue, type PlotType, type Series } from './indicators';
 import {
   createDrawing, hitTest, moveAnchor, moveBody, renderDrawing, roundRect, TOOL_POINTS,
-  type Coords, type Drawing, type DrawingType, type Point, type ToolId,
+  type Coords, type Drawing, type DrawingStyle, type DrawingType, type Point, type ToolId,
 } from './drawings';
 
 /* ------------------------------------------------------------------ theme + style */
@@ -89,6 +89,7 @@ export interface IndicatorInstance {
   levelStyles?: LevelStyle[];
   fillColor?: string;
   fillOpacity?: number;
+  fillVisible?: boolean;
 }
 
 export interface AlertLine {
@@ -103,6 +104,7 @@ export interface ChartState {
   drawings: Drawing[];
   indicators: IndicatorInstance[];
   style?: ChartStyle;
+  drawingStyles?: Partial<Record<DrawingType, DrawingStyle>>;
 }
 
 export interface ContextInfo {
@@ -136,7 +138,7 @@ type DragState =
   | { kind: 'separator'; idx: number; y: number; s1: number; s2: number }
   | { kind: 'drawBody'; d: Drawing; orig: Drawing; idx: number; price: number }
   | { kind: 'drawAnchor'; d: Drawing; idx: number }
-  | { kind: 'create'; d: Drawing; x: number; y: number; moved: boolean }
+  | { kind: 'create'; d: Drawing; x: number; y: number; moved: boolean; stage?: number }
   | { kind: 'brush'; d: Drawing }
   | { kind: 'alert'; a: AlertLine };
 
@@ -211,7 +213,7 @@ export class Chart {
   private dpr = 1;
   private W = 0;
   private H = 0;
-  private axisW = 64;
+  private axisW = 82;
 
   private bars: Bar[] = [];
   private displayBars: Bar[] = [];
@@ -240,6 +242,7 @@ export class Chart {
   private hovered: Drawing | null = null;
   private drag: DragState | null = null;
   private stayInDrawMode = false;
+  private drawingStyles: Partial<Record<DrawingType, DrawingStyle>> = {};
 
   private mouse: { x: number; y: number } | null = null;
   private crossIdx: number | null = null;
@@ -436,6 +439,7 @@ export class Chart {
       return;
     }
     this.bars = add.concat(this.bars);
+    this.rightOffset -= add.length;
     this.recomputeAll();
     this.invalidate();
   }
@@ -482,7 +486,7 @@ export class Chart {
     const inst: IndicatorInstance = {
       uid: 'i' + Math.random().toString(36).slice(2, 9), defId, params: p, visible: true,
       plotStyles: defaultPlotStyles(defId), levelStyles: defaultLevelStyles(defId),
-      fillColor: def.fill?.color, fillOpacity: def.fill?.opacity,
+      fillColor: def.fill?.color, fillOpacity: def.fill?.opacity, fillVisible: true,
     };
     this.indicators.push(inst);
     if (!def.overlay) this.panes.push(this.makePane(inst.uid, 1));
@@ -518,6 +522,7 @@ export class Chart {
     if (patch.levelStyles) inst.levelStyles = patch.levelStyles;
     if (patch.fillColor !== undefined) inst.fillColor = patch.fillColor;
     if (patch.fillOpacity !== undefined) inst.fillOpacity = patch.fillOpacity;
+    if (patch.fillVisible !== undefined) inst.fillVisible = patch.fillVisible;
     if (patch.visible !== undefined) inst.visible = patch.visible;
     this.computeIndicator(inst);
     this.updateLegends();
@@ -550,6 +555,7 @@ export class Chart {
       drawings: JSON.parse(JSON.stringify(this.drawings)),
       indicators: JSON.parse(JSON.stringify(this.indicators)),
       style: { ...this.style },
+      drawingStyles: JSON.parse(JSON.stringify(this.drawingStyles)),
     };
   }
 
@@ -557,6 +563,7 @@ export class Chart {
     if (record) this.pushUndo();
     this.drawings = (s.drawings ?? []).map((d) => ({ ...d, pts: d.pts.map((p) => ({ ...p })) }));
     this.style = { ...(s.style ?? {}) };
+    this.drawingStyles = JSON.parse(JSON.stringify(s.drawingStyles ?? {}));
     this.panes.slice(1).forEach((p) => p.legend.remove());
     this.panes = [this.panes[0]];
     this.indicators = [];
@@ -570,6 +577,7 @@ export class Chart {
         levelStyles: i.levelStyles?.length === (def.levels?.length ?? 0) ? i.levelStyles : defaultLevelStyles(i.defId),
         fillColor: i.fillColor ?? def.fill?.color,
         fillOpacity: i.fillOpacity ?? def.fill?.opacity,
+        fillVisible: i.fillVisible ?? true,
       };
       this.indicators.push(inst);
       if (!def.overlay) this.panes.push(this.makePane(inst.uid, 1));
@@ -625,12 +633,23 @@ export class Chart {
     if (!this.selected) return;
     this.pushUndo();
     Object.assign(this.selected, patch);
+    this.setDrawingStyle(this.selected.type, this.selected);
     this.invalidate();
     this.onChange?.();
   }
 
   getSelected() {
     return this.selected;
+  }
+
+  getDrawingStyle(type: DrawingType): Partial<DrawingStyle> {
+    return { ...(this.drawingStyles[type] ?? {}) };
+  }
+
+  setDrawingStyle(type: DrawingType, style: Partial<DrawingStyle>) {
+    this.drawingStyles[type] = { color: '#2962ff', width: 1, ...this.getDrawingStyle(type), ...style };
+    this.invalidate();
+    this.onChange?.();
   }
 
   undo() {
@@ -989,7 +1008,7 @@ export class Chart {
   /* ---------- panes ---------- */
 
   private priceTicks(pane: Pane): number[] {
-    const n = Math.max(2, Math.floor(pane.h / 48));
+    const n = Math.max(2, Math.floor(pane.h / 36));
     if (pane.id === 'main' && this.logScale) {
       const lo = Math.exp(pane.min);
       const hi = Math.exp(pane.max);
@@ -1174,8 +1193,9 @@ export class Chart {
     const ctx = this.ctx;
     const levels = inst.levelStyles ?? defaultLevelStyles(inst.defId);
 
+
     // level fill
-    if (def.fill?.between === 'levels' && levels.length > Math.max(def.fill.a, def.fill.b)) {
+    if (inst.fillVisible !== false && def.fill?.between === 'levels' && levels.length > Math.max(def.fill.a, def.fill.b)) {
       const y1 = this.priceToY(levels[def.fill.a].value, pane);
       const y2 = this.priceToY(levels[def.fill.b].value, pane);
       ctx.fillStyle = withAlpha(inst.fillColor ?? def.fill.color, inst.fillOpacity ?? def.fill.opacity);
@@ -1196,7 +1216,7 @@ export class Chart {
     ctx.setLineDash([]);
 
     // plot fill (bands)
-    if (def.fill?.between === 'plots') {
+    if (inst.fillVisible !== false && def.fill?.between === 'plots') {
       const a = vals[def.fill.a];
       const b = vals[def.fill.b];
       if (a && b) {
@@ -1575,11 +1595,12 @@ export class Chart {
   }
 
   private zoomAt(factor: number, anchorX: number) {
+    anchorX = Math.max(0, Math.min(this.plotW, anchorX));
     const idxAt = this.xToIndex(anchorX);
     const ns = Math.max(MIN_SPACING, Math.min(MAX_SPACING, this.spacing * factor));
     if (ns === this.spacing) return;
     this.spacing = ns;
-    this.rightOffset = this.lastIdx + 0.5 - idxAt - (this.plotW - anchorX) / this.spacing;
+    this.rightOffset = idxAt - this.lastIdx - 0.5 + (this.plotW - anchorX) / this.spacing;
     this.clampOffset();
     this.invalidate();
   }
@@ -1682,7 +1703,18 @@ export class Chart {
       this.addBtn.classList.add('hidden');
 
       if (this.drag?.kind === 'create') {
-        this.finishCreate(this.drag.d);
+        if (this.drag.d.type === 'channel') {
+          if (this.drag.stage === 1) {
+            this.drag.d.pts[1] = this.pointAt(x, y);
+            this.drag.stage = 2;
+          } else if (this.drag.stage === 3) {
+            this.drag.d.pts[2] = this.pointAt(x, y);
+            this.drag.stage = 4;
+          }
+          this.drag.x = x;
+          this.drag.y = y;
+          this.drag.moved = false;
+        } else this.finishCreate(this.drag.d);
         return;
       }
 
@@ -1719,11 +1751,11 @@ export class Chart {
           this.finishCreate(d);
           return;
         }
-        const d = createDrawing(type, pt, this.coords());
+        const d = createDrawing(type, pt, this.coords(), this.drawingStyles[type]);
         this.drawings.push(d);
         if (TOOL_POINTS[type] === 0) this.drag = { kind: 'brush', d };
         else if (TOOL_POINTS[type] === 1) this.finishCreate(d);
-        else this.drag = { kind: 'create', d, x, y, moved: false };
+        else this.drag = { kind: 'create', d, x, y, moved: false, ...(type === 'channel' ? { stage: 0 } : {}) };
         this.invalidate();
         return;
       }
@@ -1809,7 +1841,9 @@ export class Chart {
             moveAnchor(dr.d, dr.idx, this.pointAt(x, y));
             break;
           case 'create': {
-            dr.d.pts[dr.d.pts.length - 1] = this.pointAt(x, y);
+            const point = this.pointAt(x, y);
+            if (dr.d.type !== 'channel' || dr.stage === 0) dr.d.pts[1] = point;
+            else if (dr.d.type === 'channel' && (dr.stage === 2 || dr.stage === 4)) dr.d.pts[2] = point;
             if (Math.hypot(x - dr.x, y - dr.y) > 4) dr.moved = true;
             break;
           }
@@ -1847,7 +1881,15 @@ export class Chart {
       if (!dr) return;
       if (cv.hasPointerCapture(e.pointerId)) cv.releasePointerCapture(e.pointerId);
       if (dr.kind === 'create') {
-        if (dr.moved) this.finishCreate(dr.d);
+        if (dr.d.type === 'channel') {
+          if (dr.stage === 0) dr.stage = 1;
+          else if (dr.stage === 2) {
+            if (dr.moved) this.finishCreate(dr.d);
+            else dr.stage = 3;
+          }
+          else if (dr.stage === 4) this.finishCreate(dr.d);
+          dr.moved = false;
+        } else if (dr.moved) this.finishCreate(dr.d);
         return;
       }
       if (dr.kind === 'brush') {

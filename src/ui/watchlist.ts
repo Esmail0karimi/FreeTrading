@@ -1,7 +1,7 @@
 import { pairLabel } from '../data/exchange';
 import type { Ticker } from '../types';
 import { icon } from './icons';
-import { exBadge, fmtPct, fmtPrice, h, openContextMenu, openMenu, toast, type MenuItem } from './dom';
+import { fmtPct, fmtPrice, h, openContextMenu, openMenu, toast, type MenuItem } from './dom';
 
 /** Watchlist items: symbol ids ("EX:SYM") or section headers ("###Name"). */
 export interface Watchlist {
@@ -49,23 +49,29 @@ export function renderWatchlistPanel(rp: HTMLElement, host: WatchlistHost): HTML
     renderWatchlistPanel(rp, host);
   };
 
-  let collapsedSection = false;
+  let sectionRows: HTMLElement | null = null;
+  let sectionInner: HTMLElement | null = null;
   list.items.forEach((item, idx) => {
     if (isSection(item)) {
       const name = item.slice(SECTION.length);
       const collapsed = list.collapsed?.includes(item) ?? false;
-      collapsedSection = collapsed;
       const row = h('div', { class: 'wl-section' + (collapsed ? ' collapsed' : ''), draggable: 'true' },
         h('span', { class: 'wl-sec-caret', html: icon('chevron') }),
         h('span', { class: 'wl-sec-name' }, name),
         h('span', { class: 'wl-sec-count' }, String(countInSection(list.items, idx))),
       );
+      sectionRows = h('div', { class: 'wl-section-rows' + (collapsed ? ' collapsed' : '') });
+      sectionInner = h('div', {});
+      sectionRows.append(sectionInner);
+      const sectionContainer = sectionRows;
       row.addEventListener('click', () => {
         list.collapsed ??= [];
-        if (collapsed) list.collapsed = list.collapsed.filter((x) => x !== item);
+        const isCollapsed = list.collapsed.includes(item);
+        if (isCollapsed) list.collapsed = list.collapsed.filter((x) => x !== item);
         else list.collapsed.push(item);
         host.changed();
-        rerender();
+        row.classList.toggle('collapsed', !isCollapsed);
+        sectionContainer.classList.toggle('collapsed', !isCollapsed);
       });
       row.addEventListener('contextmenu', (e) => {
         e.preventDefault();
@@ -91,14 +97,13 @@ export function renderWatchlistPanel(rp: HTMLElement, host: WatchlistHost): HTML
         ]);
       });
       bindDrag(row, idx, list, host, rerender);
-      body.append(row);
+      body.append(row, sectionRows);
       return;
     }
-    if (collapsedSection) return;
     const t = host.ticker(item);
-    const { base, quote, ex } = pairLabel(item);
+    const { base, quote } = pairLabel(item);
     const row = h('div', { class: 'wl-row' + (item === host.currentSymbol() ? ' active' : ''), draggable: 'true', onclick: () => host.openSymbol(item) },
-      h('span', { class: 'wl-sym' }, exBadge(ex), h('b', {}, base), h('small', {}, quote)),
+      h('span', { class: 'wl-sym' }, h('b', {}, base), h('small', {}, quote)),
       h('span', { class: 'wl-last' }, t ? fmtPrice(t.last) : '—'),
       h('span', { class: 'wl-chg ' + (t ? (t.changePct >= 0 ? 'up' : 'down') : '') }, t ? fmtPct(t.changePct) : ''),
       h('button', { class: 'wl-x', title: 'Remove', html: '&times;', onclick: (e: MouseEvent) => {
@@ -136,7 +141,7 @@ export function renderWatchlistPanel(rp: HTMLElement, host: WatchlistHost): HTML
       ]);
     });
     bindDrag(row, idx, list, host, rerender);
-    body.append(row);
+    (sectionInner ?? body).append(row);
   });
   if (!list.items.length) body.append(h('div', { class: 'search-empty' }, 'This watchlist is empty. Click + to add symbols.'));
   rp.append(head, cols, body);

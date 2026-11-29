@@ -1,4 +1,62 @@
-/** Alert sounds synthesized with WebAudio (no assets). */
+/** Alert sounds synthesized with WebAudio or chosen by the user. */
+
+const SOUND_DB = 'freetrading-audio';
+const SOUND_STORE = 'files';
+const FILE_PREFIX = 'file:';
+
+function openSoundDb(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(SOUND_DB, 1);
+    req.onupgradeneeded = () => req.result.createObjectStore(SOUND_STORE);
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function storeAudio(key: string, blob: Blob): Promise<void> {
+  const db = await openSoundDb();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(SOUND_STORE, 'readwrite');
+    tx.objectStore(SOUND_STORE).put(blob, key);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+  db.close();
+}
+
+async function loadAudio(key: string): Promise<Blob | undefined> {
+  const db = await openSoundDb();
+  const blob = await new Promise<Blob | undefined>((resolve, reject) => {
+    const req = db.transaction(SOUND_STORE).objectStore(SOUND_STORE).get(key);
+    req.onsuccess = () => resolve(req.result as Blob | undefined);
+    req.onerror = () => reject(req.error);
+  });
+  db.close();
+  return blob;
+}
+
+export async function saveCustomSound(name: string, file: File): Promise<string> {
+  const key = FILE_PREFIX + crypto.randomUUID();
+  await storeAudio(key, file);
+  localStorage.setItem(key, name);
+  return key;
+}
+
+export function customSounds(): [string, string][] {
+  return Object.keys(localStorage).filter((key) => key.startsWith(FILE_PREFIX)).map((key) => [key, localStorage.getItem(key) ?? 'Custom sound']);
+}
+
+export async function removeCustomSound(key: string) {
+  const db = await openSoundDb();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(SOUND_STORE, 'readwrite');
+    tx.objectStore(SOUND_STORE).delete(key);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+  db.close();
+  localStorage.removeItem(key);
+}
 
 export const SOUNDS: Record<string, string> = {
   beep: 'Beep',
@@ -36,6 +94,23 @@ function tone(a: AudioContext, freq: number, start: number, dur: number, vol: nu
 }
 
 export function playSound(name: string, volume = 0.6, repeat = 1) {
+  if (name.startsWith(FILE_PREFIX)) {
+    void loadAudio(name).then((blob) => {
+      if (!blob) return;
+      const audio = new Audio(URL.createObjectURL(blob));
+      audio.volume = Math.max(0, Math.min(1, volume));
+      let remaining = Math.max(1, repeat);
+      const url = audio.src;
+      audio.addEventListener('ended', () => {
+        if (--remaining > 0) {
+          audio.currentTime = 0;
+          void audio.play();
+        } else URL.revokeObjectURL(url);
+      });
+      void audio.play();
+    }).catch(() => {});
+    return;
+  }
   if (name === 'none') return;
   const a = ctx();
   if (!a) return;

@@ -1,5 +1,5 @@
 import { fmtPrice, h, openModal, toast } from './dom';
-import { ensureNotificationPermission, playSound, SOUNDS } from './sound';
+import { customSounds, ensureNotificationPermission, playSound, removeCustomSound, saveCustomSound, SOUNDS } from './sound';
 
 export interface Alert {
   id: string;
@@ -93,12 +93,46 @@ export function openAlertDialog(opts: {
     showNotifState();
   });
 
-  const sound = h('select', {}, ...Object.entries(SOUNDS).map(([k, v]) => h('option', { value: k }, v))) as HTMLSelectElement;
+  const sound = h('select', {}, ...Object.entries(SOUNDS).map(([k, v]) => h('option', { value: k }, v)),
+    ...customSounds().map(([k, v]) => h('option', { value: k }, v))) as HTMLSelectElement;
   sound.value = a.sound;
+  if (![...sound.options].some((o) => o.value === a.sound)) sound.value = 'chime';
+  const audioFile = h('input', { type: 'file', accept: 'audio/*', class: 'audio-file' }) as HTMLInputElement;
+  const pickAudio = h('button', { class: 'btn small', onclick: () => audioFile.click() }, 'Choose audio…');
+  const fileLabel = h('small', { class: 'muted audio-name' }, sound.selectedOptions[0]?.textContent ?? '');
+  audioFile.addEventListener('change', async () => {
+    const file = audioFile.files?.[0];
+    if (!file) return;
+    try {
+      const key = await saveCustomSound(file.name, file);
+      sound.append(h('option', { value: key }, file.name));
+      sound.value = key;
+      fileLabel.textContent = file.name;
+      toast('Custom alert sound saved');
+    } catch {
+      toast('Could not save this audio file');
+    }
+  });
+  sound.addEventListener('change', () => { fileLabel.textContent = sound.selectedOptions[0]?.textContent ?? ''; });
   const vol = h('input', { type: 'range', min: 0, max: 100, value: String(Math.round(a.volume * 100)) }) as HTMLInputElement;
   const repeat = h('select', {}, ...[1, 2, 3, 5, 10].map((n) => h('option', { value: n }, `${n}×`))) as HTMLSelectElement;
   repeat.value = String(a.repeat);
   const test = h('button', { class: 'btn small', onclick: () => playSound(sound.value, +vol.value / 100, 1) }, '▶ Test');
+  const removeSound = h('button', { class: 'btn small', onclick: async () => {
+    if (!sound.value.startsWith('file:')) return;
+    const key = sound.value;
+    const selected = sound.selectedOptions[0];
+    const label = selected?.textContent ?? 'Custom sound';
+    try {
+      await removeCustomSound(key);
+      selected?.remove();
+      sound.value = 'chime';
+      fileLabel.textContent = sound.selectedOptions[0]?.textContent ?? '';
+      toast(`Removed ${label}`);
+    } catch {
+      toast('Could not remove the audio file');
+    }
+  } }, 'Remove file');
   const asDefault = h('input', { type: 'checkbox' }) as HTMLInputElement;
 
   const row = (label: string, ...ctrls: (HTMLElement | null)[]) => h('div', { class: 'form-row' }, h('span', {}, label), h('span', { class: 'form-ctrls' }, ...ctrls));
@@ -115,7 +149,8 @@ export function openAlertDialog(opts: {
     h('div', { class: 'form-section' }, 'Notifications'),
     h('label', { class: 'form-row check' }, popup, h('span', {}, 'Show pop-up on the page')),
     h('label', { class: 'form-row check' }, notif, h('span', {}, 'Browser / desktop notification'), notifState),
-    row('Sound', sound, test),
+    row('Sound', sound, test, removeSound),
+    row('From your device', pickAudio, audioFile, fileLabel),
     row('Volume', vol),
     row('Repeat sound', repeat),
     h('label', { class: 'form-row check' }, asDefault, h('span', {}, 'Use these notification settings as default')),

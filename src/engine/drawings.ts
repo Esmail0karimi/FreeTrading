@@ -2,7 +2,7 @@
 
 export type DrawingType =
   | 'trend' | 'ray' | 'extended' | 'arrow' | 'hline' | 'hray' | 'vline' | 'cross'
-  | 'rect' | 'fib' | 'brush' | 'text' | 'long' | 'short' | 'measure';
+  | 'rect' | 'fib' | 'channel' | 'brush' | 'text' | 'long' | 'short' | 'measure';
 
 export type ToolId = 'cursor' | DrawingType;
 
@@ -19,6 +19,13 @@ export interface Drawing {
   width: number;
   text?: string;
   locked?: boolean;
+  fill?: boolean;
+}
+
+export interface DrawingStyle {
+  color: string;
+  width: number;
+  fill?: boolean;
 }
 
 export interface Coords {
@@ -47,13 +54,13 @@ export interface DrawTheme {
 /** number of clicks/points needed to create a drawing; 1 = single click; 0 = freehand */
 export const TOOL_POINTS: Record<DrawingType, number> = {
   trend: 2, ray: 2, extended: 2, arrow: 2, hline: 1, hray: 1, vline: 1, cross: 1,
-  rect: 2, fib: 2, brush: 0, text: 1, long: 1, short: 1, measure: 2,
+  rect: 2, fib: 2, channel: 3, brush: 0, text: 1, long: 1, short: 1, measure: 2,
 };
 
 export const TOOL_NAMES: Record<ToolId, string> = {
   cursor: 'Cross', trend: 'Trend Line', ray: 'Ray', extended: 'Extended Line', arrow: 'Arrow',
   hline: 'Horizontal Line', hray: 'Horizontal Ray', vline: 'Vertical Line', cross: 'Cross Line',
-  rect: 'Rectangle', fib: 'Fib Retracement', brush: 'Brush', text: 'Text',
+  rect: 'Rectangle', fib: 'Fib Retracement', channel: 'Parallel Channel', brush: 'Brush', text: 'Text',
   long: 'Long Position', short: 'Short Position', measure: 'Measure',
 };
 
@@ -184,6 +191,10 @@ export function moveAnchor(d: Drawing, idx: number, pt: Point) {
         d.pts[2].t = pt.t;
       }
       return;
+    case 'channel': {
+      d.pts[idx] = { ...pt };
+      return;
+    }
     case 'rect':
       if (idx < 2) d.pts[idx] = { ...pt };
       else if (idx === 2) {
@@ -250,6 +261,13 @@ export function hitTest(d: Drawing, c: Coords, x: number, y: number, selected: b
         if (Math.abs(y - ly) <= tol && x >= x1 - tol && x <= right) return { part: 'body' };
       }
       return null;
+    }
+    case 'channel': {
+      const [a, b, c0] = P;
+      const dx = c0.x - b.x, dy = c0.y - b.y;
+      return distToSeg(x, y, a.x, a.y, b.x, b.y) <= tol ||
+        distToSeg(x, y, a.x + dx, a.y + dy, b.x + dx, b.y + dy) <= tol ||
+        distToSeg(x, y, b.x, b.y, c0.x, c0.y) <= tol ? { part: 'body' } : null;
     }
     case 'brush':
       for (let i = 1; i < P.length; i++) if (distToSeg(x, y, P[i - 1].x, P[i - 1].y, P[i].x, P[i].y) <= tol) return { part: 'body' };
@@ -326,8 +344,10 @@ export function renderDrawing(ctx: CanvasRenderingContext2D, d: Drawing, c: Coor
     case 'rect': {
       const x = Math.min(P[0].x, P[1].x), y = Math.min(P[0].y, P[1].y);
       const w = Math.abs(P[1].x - P[0].x), h = Math.abs(P[1].y - P[0].y);
-      ctx.fillStyle = hexA(d.color, 0.18);
-      ctx.fillRect(x, y, w, h);
+      if (d.fill !== false) {
+        ctx.fillStyle = hexA(d.color, 0.18);
+        ctx.fillRect(x, y, w, h);
+      }
       ctx.strokeRect(x, y, w, h);
       break;
     }
@@ -343,7 +363,7 @@ export function renderDrawing(ctx: CanvasRenderingContext2D, d: Drawing, c: Coor
       FIB_LEVELS.forEach((l) => {
         const price = d.pts[1].p + range * l.v;
         const y = c.priceToY(price);
-        if (prevY !== null) {
+        if (prevY !== null && d.fill !== false) {
           ctx.fillStyle = hexA(l.color, 0.12);
           ctx.fillRect(x1, Math.min(prevY, y), right - x1, Math.abs(y - prevY));
         }
@@ -357,6 +377,24 @@ export function renderDrawing(ctx: CanvasRenderingContext2D, d: Drawing, c: Coor
         ctx.textBaseline = 'bottom';
         ctx.fillText(`${l.v} (${c.formatPrice(price)})`, x1 - 4, y + 5);
       });
+      break;
+    }
+    case 'channel': {
+      const [a, b, edge] = P;
+      const dx = edge.x - b.x, dy = edge.y - b.y;
+      if (d.fill !== false) {
+        ctx.fillStyle = hexA(d.color, 0.12);
+        ctx.beginPath();
+        ctx.moveTo(a.x, a.y);
+        ctx.lineTo(b.x, b.y);
+        ctx.lineTo(b.x + dx, b.y + dy);
+        ctx.lineTo(a.x + dx, a.y + dy);
+        ctx.closePath();
+        ctx.fill();
+      }
+      line(a.x, a.y, b.x, b.y);
+      line(a.x + dx, a.y + dy, b.x + dx, b.y + dy);
+      line(b.x, b.y, edge.x, edge.y);
       break;
     }
     case 'brush':
@@ -427,8 +465,11 @@ export function renderDrawing(ctx: CanvasRenderingContext2D, d: Drawing, c: Coor
 }
 
 /** Create the initial drawing for a tool at a point. */
-export function createDrawing(type: DrawingType, pt: Point, c: Coords): Drawing {
-  const base: Drawing = { id: newId(), type, pts: [], color: defaultColor(type), width: type === 'brush' ? 2 : 1 };
+export function createDrawing(type: DrawingType, pt: Point, c: Coords, style?: Partial<DrawingStyle>): Drawing {
+  const base: Drawing = {
+    id: newId(), type, pts: [], color: style?.color ?? defaultColor(type), width: style?.width ?? (type === 'brush' ? 2 : 1),
+    fill: style?.fill ?? type !== 'fib',
+  };
   if (type === 'long' || type === 'short') {
     const span = (c.yToPrice(c.top) - c.yToPrice(c.top + c.h)) || pt.p * 0.02;
     const dir = type === 'long' ? 1 : -1;
@@ -438,6 +479,6 @@ export function createDrawing(type: DrawingType, pt: Point, c: Coords): Drawing 
   }
   if (type === 'text') base.width = 1;
   const n = TOOL_POINTS[type];
-  base.pts = n === 2 ? [{ ...pt }, { ...pt }] : [{ ...pt }];
+  base.pts = n === 3 ? [{ ...pt }, { ...pt }, { ...pt }] : n === 2 ? [{ ...pt }, { ...pt }] : [{ ...pt }];
   return base;
 }
