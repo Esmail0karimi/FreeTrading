@@ -20,6 +20,7 @@ interface AppState {
   watchlists: Watchlist[];
   activeList: string;
   favorites: string[];
+  favoriteTools: ToolId[];
   showVolume: boolean;
   logScale: boolean;
   rightPanel: boolean;
@@ -47,7 +48,7 @@ function loadState(): AppState {
   const def: AppState = {
     symbol: 'BINANCE:BTCUSDT', interval: '1h', chartType: 'candles', theme: 'dark',
     watchlists: JSON.parse(JSON.stringify(DEFAULT_LISTS)), activeList: 'main',
-    favorites: ['1m', '5m', '15m', '1h', '4h', '1d', '1w'], showVolume: true, logScale: false,
+    favorites: ['1m', '5m', '15m', '1h', '4h', '1d', '1w'], favoriteTools: [], showVolume: true, logScale: false,
     rightPanel: true, panelWidth: 300, charts: {}, layouts: {}, alerts: [],
     alertDefaults: { sound: 'chime', volume: 0.6, repeat: 1, notify: true, popup: true },
   };
@@ -62,6 +63,7 @@ function loadState(): AppState {
       st.activeList = 'main';
     }
     if (st.symbol && !st.symbol.includes(':')) st.symbol = symId('BINANCE', st.symbol);
+    st.favoriteTools = Array.isArray(st.favoriteTools) ? st.favoriteTools.filter((t: ToolId) => t in TOOL_NAMES) : [];
     if (st.charts) {
       const fixed: Record<string, ChartState> = {};
       for (const [k, v] of Object.entries(st.charts)) fixed[k === '*' || k.includes(':') ? k : symId('BINANCE', k)] = v as ChartState;
@@ -96,6 +98,9 @@ export class App {
   private saveTimer: number | null = null;
   private lastPrices = new Map<string, number>();
   private wlBody: HTMLElement | undefined;
+  private favoriteToolsEl: HTMLElement | undefined;
+  private favoriteToolsSep: HTMLElement | undefined;
+  private activeTool: ToolId = 'cursor';
 
   private el = {} as Record<string, HTMLElement>;
 
@@ -408,6 +413,10 @@ export class App {
   private buildLeftToolbar() {
     const lt = this.el.left;
     lt.innerHTML = '';
+    this.favoriteToolsEl = h('div', { class: 'favorite-tools' });
+    this.renderFavoriteTools();
+    this.favoriteToolsSep = h('div', { class: 'tool-sep' + (this.st.favoriteTools.length ? '' : ' hidden') });
+    lt.append(this.favoriteToolsEl, this.favoriteToolsSep);
     const groups: ToolId[][] = [
       ['cursor'],
       ['trend', 'ray', 'extended', 'arrow', 'hline', 'hray', 'vline', 'cross'],
@@ -423,12 +432,13 @@ export class App {
       const btn = h('button', { class: 'tool-btn', title: TOOL_NAMES[g[0]], html: icon(g[0]) });
       btn.dataset.tool = g[0];
       btn.addEventListener('click', () => this.setActiveTool(current.get(gi)!));
+      this.bindToolFavorite(btn, () => current.get(gi)!);
       if (g.length > 1) {
         const more = h('button', { class: 'tool-more', title: 'More tools', html: '<svg viewBox="0 0 6 6" width="6" height="6"><path d="M0 6h6V0z" fill="currentColor"/></svg>' });
         more.addEventListener('click', (e) => {
           e.stopPropagation();
-          openMenu(btn, g.map((t) => ({
-            label: TOOL_NAMES[t], icon: icon(t), active: t === current.get(gi),
+          const menu = openMenu(btn, g.map((t) => ({
+            label: TOOL_NAMES[t], icon: icon(t), active: t === current.get(gi), hint: this.st.favoriteTools.includes(t) ? '★' : '☆',
             onClick: () => {
               current.set(gi, t);
               btn.innerHTML = icon(t);
@@ -437,9 +447,25 @@ export class App {
               this.setActiveTool(t);
             },
           })));
+          menu.querySelectorAll('.menu-item').forEach((row, i) => {
+            const hint = row.querySelector('.menu-hint') as HTMLElement | null;
+            const tool = g[i];
+            if (!hint || !tool) return;
+            hint.classList.add('star');
+            hint.title = this.st.favoriteTools.includes(tool) ? 'Remove from quick access' : 'Add to quick access';
+            hint.addEventListener('click', (event) => {
+              event.stopPropagation();
+              this.toggleFavoriteTool(tool);
+              hint.textContent = this.st.favoriteTools.includes(tool) ? '★' : '☆';
+              hint.title = this.st.favoriteTools.includes(tool) ? 'Remove from quick access' : 'Add to quick access';
+            });
+          });
         });
         lt.append(h('div', { class: 'tool-wrap' }, btn, more));
-      } else lt.append(btn);
+      } else {
+        this.bindToolFavorite(btn, () => g[0]);
+        lt.append(btn);
+      }
       if (gi === 0 || gi === 2 || gi === 5) lt.append(h('div', { class: 'tool-sep' }));
     });
     lt.append(h('div', { class: 'tool-sep' }));
@@ -463,8 +489,49 @@ export class App {
     this.setActiveTool('cursor');
   }
 
+  private renderFavoriteTools() {
+    const holder = this.favoriteToolsEl;
+    if (!holder) return;
+    holder.innerHTML = '';
+    for (const tool of this.st.favoriteTools) {
+      holder.append(h('button', {
+        class: 'tool-btn' + (this.activeTool === tool ? ' active' : ''),
+        title: `${TOOL_NAMES[tool]} (quick access)`, html: icon(tool),
+        onclick: () => this.setActiveTool(tool),
+        oncontextmenu: (event: MouseEvent) => {
+          event.preventDefault();
+          this.toggleFavoriteTool(tool);
+        },
+      }));
+    }
+  }
+
+  private bindToolFavorite(button: HTMLElement, getTool: () => ToolId) {
+    button.addEventListener('contextmenu', (event) => {
+      event.preventDefault();
+      const tool = getTool();
+      const favorite = this.st.favoriteTools.includes(tool);
+      openMenu(button, [{
+        label: favorite ? 'Remove from quick access' : 'Add to quick access',
+        icon: icon(favorite ? 'starFill' : 'star'),
+        onClick: () => this.toggleFavoriteTool(tool),
+      }]);
+    });
+  }
+
+  private toggleFavoriteTool(tool: ToolId) {
+    this.st.favoriteTools = this.st.favoriteTools.includes(tool)
+      ? this.st.favoriteTools.filter((t) => t !== tool)
+      : [...this.st.favoriteTools, tool];
+    this.save();
+    this.renderFavoriteTools();
+    this.favoriteToolsSep?.classList.toggle('hidden', !this.st.favoriteTools.length);
+  }
+
   private setActiveTool(t: ToolId) {
+    this.activeTool = t;
     this.el.left.querySelectorAll('.tool-btn[data-tool]').forEach((b) => b.classList.toggle('active', (b as HTMLElement).dataset.tool === t));
+    this.renderFavoriteTools();
     this.chart?.setTool(t);
   }
 

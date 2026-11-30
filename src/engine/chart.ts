@@ -547,6 +547,13 @@ export class Chart {
     this.onChange?.();
   }
 
+  toggleIndicatorPaneAt(y: number): boolean {
+    const pane = this.paneAt(y);
+    if (!pane || pane.id === 'main') return false;
+    this.toggleIndicator(pane.id);
+    return true;
+  }
+
   /* ---------- state ---------- */
 
   getState(): ChartState {
@@ -1679,19 +1686,24 @@ export class Chart {
     );
 
     cv.addEventListener('dblclick', (e) => {
+      e.preventDefault();
       const { x, y } = this.pos(e);
       if (x > this.plotW) {
         const pane = this.paneAt(y);
         if (pane) pane.autoScale = true;
       } else if (y > this.H - TIME_AXIS_H) this.resetView();
       else {
-        const hit = this.drawingAt(x, y);
-        if (hit && hit.d.type === 'text') {
+        const pane = this.paneAt(y);
+        if (pane && pane.id !== 'main') this.toggleIndicator(pane.id);
+        else {
+          const hit = this.drawingAt(x, y);
+          if (hit && hit.d.type === 'text') {
           const t = prompt('Text', hit.d.text ?? '');
           if (t !== null) {
             this.select(hit.d);
             this.updateSelected({ text: t });
           }
+        }
         }
       }
       this.invalidate();
