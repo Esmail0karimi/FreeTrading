@@ -93,55 +93,118 @@ function tone(a: AudioContext, freq: number, start: number, dur: number, vol: nu
   return o;
 }
 
-export function playSound(name: string, volume = 0.6, repeat = 1) {
+export function playSound(name: string, volume = 0.6, repeat = 1): () => void {
+  let stopped = false;
+  let loopTimer: number | undefined;
+  const activeOscillators: OscillatorNode[] = [];
+  let currentAudio: HTMLAudioElement | null = null;
+  let audioUrl: string | null = null;
+  const stop = () => {
+    stopped = true;
+    if (currentAudio) {
+      currentAudio.pause();
+      currentAudio.currentTime = 0;
+      activeAudio.delete(currentAudio);
+      currentAudio = null;
+    }
+    if (audioUrl) {
+      URL.revokeObjectURL(audioUrl);
+      audioUrl = null;
+    }
+    activeOscillators.forEach((o) => {
+      try { o.stop(); } catch { /* already stopped */ }
+    });
+  };
   if (name.startsWith(FILE_PREFIX)) {
     void loadAudio(name).then((blob) => {
-      if (!blob) return;
+      if (!blob || stopped) return;
       const audio = new Audio(URL.createObjectURL(blob));
+      currentAudio = audio;
       audio.volume = Math.max(0, Math.min(1, volume));
-      let remaining = Math.max(1, repeat);
       const url = audio.src;
+      audioUrl = url;
+      let remaining = repeat < 0 ? Infinity : Math.max(1, repeat);
+      activeAudio.add(audio);
       audio.addEventListener('ended', () => {
+        if (stopped) return;
         if (--remaining > 0) {
           audio.currentTime = 0;
           void audio.play();
-        } else URL.revokeObjectURL(url);
+        } else {
+          activeAudio.delete(audio);
+          URL.revokeObjectURL(url);
+          audioUrl = null;
+          currentAudio = null;
+        }
       });
+      audio.addEventListener('pause', () => { if (stopped) { activeAudio.delete(audio); URL.revokeObjectURL(url); } }, { once: true });
       void audio.play();
     }).catch(() => {});
-    return;
+    return stop;
   }
-  if (name === 'none') return;
+  if (name === 'none') return stop;
   const a = ctx();
-  if (!a) return;
+  if (!a) return stop;
   const v = Math.max(0.01, Math.min(1, volume)) * 0.35;
-  for (let r = 0; r < Math.max(1, repeat); r++) {
-    const o = r * 1.2;
+  const play = (o: number) => {
+    if (stopped) return;
+    const add = (osc: OscillatorNode) => {
+      activeOscillators.push(osc);
+      osc.addEventListener('ended', () => {
+        const i = activeOscillators.indexOf(osc);
+        if (i >= 0) activeOscillators.splice(i, 1);
+      }, { once: true });
+    };
     switch (name) {
       case 'chime':
-        tone(a, 880, o, 0.5, v);
-        tone(a, 1320, o + 0.15, 0.6, v);
+        add(tone(a, 880, o, 0.5, v));
+        add(tone(a, 1320, o + 0.15, 0.6, v));
         break;
       case 'bell':
-        tone(a, 660, o, 1.0, v, 'triangle');
-        tone(a, 1320, o, 0.6, v * 0.4);
+        add(tone(a, 660, o, 1.0, v, 'triangle'));
+        add(tone(a, 1320, o, 0.6, v * 0.4));
         break;
       case 'alarm':
-        for (let i = 0; i < 4; i++) tone(a, 1000, o + i * 0.2, 0.12, v, 'square');
+        for (let i = 0; i < 4; i++) add(tone(a, 1000, o + i * 0.2, 0.12, v, 'square'));
         break;
       case 'ping':
-        tone(a, 1760, o, 0.25, v);
+        add(tone(a, 1760, o, 0.25, v));
         break;
       case 'siren': {
         const osc = tone(a, 600, o, 1.0, v, 'sawtooth');
+        add(osc);
         osc.frequency.linearRampToValueAtTime(1200, a.currentTime + o + 0.5);
         osc.frequency.linearRampToValueAtTime(600, a.currentTime + o + 1.0);
         break;
       }
       default:
-        tone(a, 880, o, 0.6, v);
+        add(tone(a, 880, o, 0.6, v));
     }
+  };
+  if (repeat < 0) {
+    const loop = () => {
+      if (stopped) return;
+      play(0);
+      loopTimer = window.setTimeout(loop, 1400);
+    };
+    play(0);
+    loopTimer = window.setTimeout(loop, 1400);
+  } else {
+    for (let r = 0; r < Math.max(1, repeat); r++) play(r * 1.2);
   }
+  const originalStop = stop;
+  return () => {
+    if (loopTimer !== undefined) clearTimeout(loopTimer);
+    originalStop();
+  };
+}
+
+const activeAudio = new Set<HTMLAudioElement>();
+
+export function stopAllSounds() {
+  activeAudio.forEach((audio) => { audio.pause(); audio.currentTime = 0; });
+  activeAudio.clear();
+  if (ac?.state === 'running') void ac.suspend();
 }
 
 export async function ensureNotificationPermission(): Promise<boolean> {

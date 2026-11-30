@@ -9,7 +9,18 @@ export interface Watchlist {
   name: string;
   items: string[];
   collapsed?: string[];
+  flags?: Record<string, string>;
+  flagFilter?: string;
 }
+
+export const FLAG_COLORS = [
+  { id: 'red', name: 'Red', value: '#f23645' },
+  { id: 'orange', name: 'Orange', value: '#ff9800' },
+  { id: 'yellow', name: 'Yellow', value: '#f0b90b' },
+  { id: 'green', name: 'Green', value: '#089981' },
+  { id: 'blue', name: 'Blue', value: '#2962ff' },
+  { id: 'purple', name: 'Purple', value: '#9c27b0' },
+];
 
 export const SECTION = '###';
 
@@ -39,6 +50,11 @@ export function renderWatchlistPanel(rp: HTMLElement, host: WatchlistHost): HTML
     h('div', { class: 'panel-actions' },
       h('button', { class: 'icon-btn', title: 'Add symbol', html: icon('plus'), onclick: () => host.openAddSymbol() }),
       h('button', { class: 'icon-btn', title: 'Add section', html: icon('folder'), onclick: () => addSection(list, host, () => rerender()) }),
+      h('button', { class: 'icon-btn' + (list.flagFilter ? ' active' : ''), title: 'Filter by color flag', html: icon('palette'), onclick: (e: MouseEvent) => openMenu(e.currentTarget as HTMLElement, [
+        { label: 'All colors', active: !list.flagFilter, onClick: () => { list.flagFilter = undefined; host.changed(); rerender(); } },
+        { separator: true },
+        ...FLAG_COLORS.map((c) => ({ label: c.name, icon: `<span class="flag-dot" style="--flag:${c.value}"></span>`, active: list.flagFilter === c.id, onClick: () => { list.flagFilter = c.id; host.changed(); rerender(); } })),
+      ]) }),
       h('button', { class: 'icon-btn', title: 'Watchlist menu', html: '⋯', onclick: (e: MouseEvent) => openListMenu(e.currentTarget as HTMLElement, host, () => rerender()) }),
     ),
   );
@@ -100,18 +116,40 @@ export function renderWatchlistPanel(rp: HTMLElement, host: WatchlistHost): HTML
       body.append(row, sectionRows);
       return;
     }
+    if (list.flagFilter && list.flags?.[item] !== list.flagFilter) return;
     const t = host.ticker(item);
     const { base, quote } = pairLabel(item);
     const row = h('div', { class: 'wl-row' + (item === host.currentSymbol() ? ' active' : ''), draggable: 'true', onclick: () => host.openSymbol(item) },
       h('span', { class: 'wl-sym' }, h('b', {}, base), h('small', {}, quote)),
       h('span', { class: 'wl-last' }, t ? fmtPrice(t.last) : '—'),
       h('span', { class: 'wl-chg ' + (t ? (t.changePct >= 0 ? 'up' : 'down') : '') }, t ? fmtPct(t.changePct) : ''),
-      h('button', { class: 'wl-x', title: 'Remove', html: '&times;', onclick: (e: MouseEvent) => {
-        e.stopPropagation();
-        list.items.splice(idx, 1);
-        host.changed();
-        rerender();
-      } }),
+      h('span', { class: 'wl-actions' },
+        h('button', {
+          class: 'wl-flag' + (list.flags?.[item] ? ' flagged' : ''),
+          title: list.flags?.[item] ? `Flag: ${FLAG_COLORS.find((c) => c.id === list.flags?.[item])?.name ?? 'color'}` : 'Set color flag',
+          html: `<span class="flag-dot" style="--flag:${FLAG_COLORS.find((c) => c.id === list.flags?.[item])?.value ?? 'transparent'}"></span>`,
+          onclick: (e: MouseEvent) => {
+            e.stopPropagation();
+            openMenu(e.currentTarget as HTMLElement, [
+              { label: 'Color flag', header: true },
+              ...FLAG_COLORS.map((c) => ({ label: c.name, icon: `<span class="flag-dot" style="--flag:${c.value}"></span>`, active: list.flags?.[item] === c.id, onClick: () => {
+                list.flags ??= {};
+                list.flags[item] = c.id;
+                host.changed();
+                rerender();
+              } })),
+              { separator: true },
+              { label: 'Clear flag', onClick: () => { if (list.flags) delete list.flags[item]; host.changed(); rerender(); } },
+            ]);
+          },
+        }),
+        h('button', { class: 'wl-x', title: 'Remove', html: '&times;', onclick: (e: MouseEvent) => {
+          e.stopPropagation();
+          list.items.splice(idx, 1);
+          host.changed();
+          rerender();
+        } }),
+      ),
     );
     row.dataset.sym = item;
     row.addEventListener('contextmenu', (e) => {

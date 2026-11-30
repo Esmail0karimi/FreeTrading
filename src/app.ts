@@ -973,7 +973,7 @@ export class App {
 
   private syncAlertLines() {
     const lines: AlertLine[] = this.st.alerts
-      .filter((a) => a.symbol === this.st.symbol)
+      .filter((a) => a.symbol === this.st.symbol && a.active && !a.triggeredAt)
       .map((a) => ({ id: a.id, price: a.price, cond: a.cond === 'cross' ? 'above' : a.cond, active: a.active }));
     this.chart.setAlerts(lines);
   }
@@ -1022,15 +1022,32 @@ export class App {
       changed = true;
       const { base, quote } = pairLabel(symbol);
       const text = (a.message || `${base}/${quote} ${COND_LABEL[a.cond].toLowerCase()} {price}`).replace('{price}', fmtPrice(a.price));
-      if (a.popup) toast('🔔 ' + text, 7000);
+      const stopSound = playSound(a.sound, a.volume, a.popup ? -1 : a.repeat);
+      if (a.popup) this.showAlertPopup(`${base}/${quote}`, text, stopSound);
       if (a.notify) notify('FreeTrading alert', text);
-      playSound(a.sound, a.volume, a.repeat);
     }
     if (changed) {
       this.save();
       this.syncAlertLines();
       if (this.rightTab === 'alerts' && this.st.rightPanel) this.buildRightPanel();
     }
+  }
+
+  private showAlertPopup(symbol: string, message: string, stopSound: () => void) {
+    const stack = document.querySelector('.alert-popups') ?? h('div', { class: 'alert-popups', role: 'region', 'aria-label': 'Triggered alerts' });
+    if (!stack.isConnected) document.body.append(stack);
+    const card = h('section', { class: 'alert-popup', role: 'alertdialog', 'aria-live': 'assertive' },
+      h('div', { class: 'alert-popup-kicker' }, 'Price alert triggered'),
+      h('strong', { class: 'alert-popup-symbol' }, symbol),
+      h('div', { class: 'alert-popup-message' }, message),
+      h('button', { class: 'btn primary alert-popup-ack', onclick: () => {
+        card.remove();
+        stopSound();
+        if (!stack.childElementCount) stack.remove();
+      } }, 'متوجه شدم، صدا را قطع کن'),
+    );
+    stack.append(card);
+    card.querySelector('button')?.focus();
   }
 
   private openShortcuts() {

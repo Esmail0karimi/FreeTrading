@@ -577,7 +577,7 @@ select:focus {
 }
 .wl-cols {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 78px 56px 18px;
+  grid-template-columns: minmax(0, 1fr) 72px 52px 36px;
   column-gap: 0;
   padding: 6px 6px 6px 10px;
   font-size: 12px;
@@ -591,10 +591,14 @@ select:focus {
 .al-list {
   flex: 1;
   overflow-y: auto;
+  scrollbar-width: none;
+}
+.wl-list::-webkit-scrollbar {
+  display: none;
 }
 .wl-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 78px 56px 18px;
+  grid-template-columns: minmax(0, 1fr) 72px 52px 36px;
   align-items: center;
   height: 36px;
   column-gap: 0;
@@ -658,6 +662,38 @@ select:focus {
 }
 .wl-x:hover {
   color: var(--down);
+}
+.wl-actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 2px;
+}
+.wl-flag,
+.wl-actions .wl-x {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 24px;
+  opacity: 0;
+}
+.wl-row:hover .wl-flag,
+.wl-row:hover .wl-x,
+.wl-flag.flagged {
+  opacity: 1;
+}
+.wl-flag:hover {
+  background: var(--hover);
+  border-radius: 3px;
+}
+.flag-dot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--flag, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 25%, transparent);
 }
 .info-hero {
   padding: 14px;
@@ -1368,6 +1404,57 @@ kbd {
 .toast.show {
   opacity: 1;
   transform: translate(-50%, 0);
+}
+.alert-popups {
+  position: fixed;
+  top: 14px;
+  right: 14px;
+  z-index: 1200;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 10px;
+  width: min(360px, calc(100vw - 28px));
+  max-height: calc(100vh - 28px);
+  overflow-y: auto;
+  pointer-events: none;
+  scrollbar-width: none;
+}
+.alert-popup {
+  width: 100%;
+  padding: 16px;
+  color: var(--text);
+  background: var(--menu-bg);
+  border: 1px solid var(--accent);
+  border-left: 4px solid var(--accent);
+  border-radius: 9px;
+  box-shadow: var(--shadow);
+  pointer-events: auto;
+  animation: alertArrive 0.18s ease-out;
+}
+.alert-popup-kicker {
+  margin-bottom: 5px;
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+.alert-popup-symbol {
+  display: block;
+  color: var(--text-strong);
+  font-size: 17px;
+}
+.alert-popup-message {
+  margin: 5px 0 14px;
+  overflow-wrap: anywhere;
+}
+.alert-popup-ack {
+  width: 100%;
+}
+@keyframes alertArrive {
+  from { opacity: 0; transform: translateY(-8px); }
+  to { opacity: 1; transform: translateY(0); }
 }
 
 /* ------------------------------------------------------------------ responsive */
