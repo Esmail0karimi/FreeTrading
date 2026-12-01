@@ -21,6 +21,8 @@ interface AppState {
   activeList: string;
   favorites: string[];
   favoriteTools: ToolId[];
+  favBarPos: { x: number; y: number } | null;
+  chartView: { spacing: number; rightOffset: number } | null;
   showVolume: boolean;
   logScale: boolean;
   rightPanel: boolean;
@@ -48,7 +50,8 @@ function loadState(): AppState {
   const def: AppState = {
     symbol: 'BINANCE:BTCUSDT', interval: '1h', chartType: 'candles', theme: 'dark',
     watchlists: JSON.parse(JSON.stringify(DEFAULT_LISTS)), activeList: 'main',
-    favorites: ['1m', '5m', '15m', '1h', '4h', '1d', '1w'], favoriteTools: [], showVolume: true, logScale: false,
+    favorites: ['1m', '5m', '15m', '1h', '4h', '1d', '1w'], favoriteTools: [], favBarPos: null, chartView: null,
+    showVolume: true, logScale: false,
     rightPanel: true, panelWidth: 300, charts: {}, layouts: {}, alerts: [],
     alertDefaults: { sound: 'chime', volume: 0.6, repeat: 1, notify: true, popup: true },
   };
@@ -64,6 +67,8 @@ function loadState(): AppState {
     }
     if (st.symbol && !st.symbol.includes(':')) st.symbol = symId('BINANCE', st.symbol);
     st.favoriteTools = Array.isArray(st.favoriteTools) ? st.favoriteTools.filter((t: ToolId) => t in TOOL_NAMES) : [];
+    st.favBarPos = st.favBarPos && typeof st.favBarPos.x === 'number' ? st.favBarPos : null;
+    st.chartView = st.chartView && typeof st.chartView.spacing === 'number' ? st.chartView : null;
     if (st.charts) {
       const fixed: Record<string, ChartState> = {};
       for (const [k, v] of Object.entries(st.charts)) fixed[k === '*' || k.includes(':') ? k : symId('BINANCE', k)] = v as ChartState;
@@ -99,7 +104,7 @@ export class App {
   private lastPrices = new Map<string, number>();
   private wlBody: HTMLElement | undefined;
   private favoriteToolsEl: HTMLElement | undefined;
-  private favoriteToolsSep: HTMLElement | undefined;
+  private favBar: HTMLElement | undefined;
   private activeTool: ToolId = 'cursor';
 
   private el = {} as Record<string, HTMLElement>;
@@ -108,6 +113,10 @@ export class App {
     this.buildShell();
     this.chart = new Chart(this.el.chart);
     this.chart.onChange = () => this.persistChart();
+    this.chart.onViewChange = () => {
+      this.st.chartView = this.chart.getView();
+      this.save();
+    };
     window.addEventListener('pagehide', () => this.saveNow());
     this.chart.onToolReset = () => this.setActiveTool('cursor');
     this.chart.onIndicatorAction = (uid, act) =>
@@ -153,15 +162,23 @@ export class App {
     const left = h('div', { class: 'left-toolbar' });
     const chartEl = h('div', { class: 'chart-host' });
     const drawingBar = h('div', { class: 'drawing-bar hidden' });
-    const chartArea = h('div', { class: 'chart-area' }, chartEl, drawingBar);
+    const favBar = h('div', { class: 'fav-bar hidden' });
+    const favGrip = h('button', { class: 'fav-grip', title: 'Drag to move quick-access tools', html: icon('grip') });
+    this.favoriteToolsEl = h('div', { class: 'fav-items' });
+    favBar.append(favGrip, this.favoriteToolsEl);
+    const chartArea = h('div', { class: 'chart-area' }, chartEl, favBar, drawingBar);
+    this.favBar = favBar;
     const resizer = h('div', { class: 'panel-resizer' });
     const right = h('div', { class: 'right-panel' });
     const rightBar = h('div', { class: 'right-bar' });
     const bottom = h('div', { class: 'bottom-bar' });
     this.root.append(h('div', { class: 'layout' }, header, h('div', { class: 'main-row' }, left, h('div', { class: 'center-col' }, chartArea, bottom), resizer, right, rightBar)));
-    Object.assign(this.el, { header, left, chartArea, chart: chartEl, drawingBar, right, rightBar, bottom, resizer });
+    Object.assign(this.el, { header, left, chartArea, chart: chartEl, drawingBar, favBar, right, rightBar, bottom, resizer });
     right.style.width = this.st.panelWidth + 'px';
     this.bindPanelResize();
+    this.bindFavBarDrag(favBar, favGrip);
+    this.applyFavBarPos();
+    this.renderFavoriteTools();
     this.buildHeader();
     this.buildLeftToolbar();
     this.buildRightBar();
@@ -413,10 +430,6 @@ export class App {
   private buildLeftToolbar() {
     const lt = this.el.left;
     lt.innerHTML = '';
-    this.favoriteToolsEl = h('div', { class: 'favorite-tools' });
-    this.renderFavoriteTools();
-    this.favoriteToolsSep = h('div', { class: 'tool-sep' + (this.st.favoriteTools.length ? '' : ' hidden') });
-    lt.append(this.favoriteToolsEl, this.favoriteToolsSep);
     const groups: ToolId[][] = [
       ['cursor'],
       ['trend', 'ray', 'extended', 'arrow', 'hline', 'hray', 'vline', 'cross'],
@@ -496,7 +509,7 @@ export class App {
     for (const tool of this.st.favoriteTools) {
       holder.append(h('button', {
         class: 'tool-btn' + (this.activeTool === tool ? ' active' : ''),
-        title: `${TOOL_NAMES[tool]} (quick access)`, html: icon(tool),
+        title: `${TOOL_NAMES[tool]} (quick access — right-click to remove)`, html: icon(tool),
         onclick: () => this.setActiveTool(tool),
         oncontextmenu: (event: MouseEvent) => {
           event.preventDefault();
@@ -504,6 +517,63 @@ export class App {
         },
       }));
     }
+    this.applyFavBarPos();
+  }
+
+  private applyFavBarPos() {
+    const bar = this.favBar;
+    if (!bar) return;
+    const has = this.st.favoriteTools.length > 0;
+    bar.classList.toggle('hidden', !has);
+    if (!has) return;
+    const area = this.el.chartArea.getBoundingClientRect();
+    requestAnimationFrame(() => {
+      const w = bar.offsetWidth;
+      const hgt = bar.offsetHeight;
+      const maxX = Math.max(0, area.width - w);
+      const maxY = Math.max(0, area.height - hgt);
+      const pos = this.st.favBarPos ?? { x: Math.round(maxX / 2), y: 10 };
+      const x = Math.max(0, Math.min(maxX, pos.x));
+      const y = Math.max(0, Math.min(maxY, pos.y));
+      bar.style.left = x + 'px';
+      bar.style.top = y + 'px';
+    });
+  }
+
+  private bindFavBarDrag(bar: HTMLElement, grip: HTMLElement) {
+    let startX = 0;
+    let startY = 0;
+    let origX = 0;
+    let origY = 0;
+    const move = (e: PointerEvent) => {
+      const area = this.el.chartArea.getBoundingClientRect();
+      const maxX = Math.max(0, area.width - bar.offsetWidth);
+      const maxY = Math.max(0, area.height - bar.offsetHeight);
+      const x = Math.max(0, Math.min(maxX, origX + e.clientX - startX));
+      const y = Math.max(0, Math.min(maxY, origY + e.clientY - startY));
+      bar.style.left = x + 'px';
+      bar.style.top = y + 'px';
+      this.st.favBarPos = { x, y };
+    };
+    const up = () => {
+      document.removeEventListener('pointermove', move);
+      document.removeEventListener('pointerup', up);
+      document.body.classList.remove('dragging-fav');
+      this.save();
+    };
+    grip.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const r = bar.getBoundingClientRect();
+      const area = this.el.chartArea.getBoundingClientRect();
+      startX = e.clientX;
+      startY = e.clientY;
+      origX = r.left - area.left;
+      origY = r.top - area.top;
+      document.body.classList.add('dragging-fav');
+      document.addEventListener('pointermove', move);
+      document.addEventListener('pointerup', up);
+    });
   }
 
   private bindToolFavorite(button: HTMLElement, getTool: () => ToolId) {
@@ -525,7 +595,6 @@ export class App {
       : [...this.st.favoriteTools, tool];
     this.save();
     this.renderFavoriteTools();
-    this.favoriteToolsSep?.classList.toggle('hidden', !this.st.favoriteTools.length);
   }
 
   private setActiveTool(t: ToolId) {
@@ -775,6 +844,7 @@ export class App {
     const { base, quote, ex } = pairLabel(symbol);
     this.chart.setWatermark(`${base}${quote}, ${intervalLabel(interval)}`, `${base} / ${quote} · ${intervalLabel(interval)} · ${this.feed.mode === 'live' ? this.feed.exchange(ex).name : 'Demo'}`);
     this.chart.setData(bars, intervalMs(interval), resetView);
+    if (this.st.chartView) this.chart.setView(this.st.chartView);
     this.syncAlertLines();
     document.title = `${base}${quote} ${fmtPrice(bars[bars.length - 1].close)} · FreeTrading`;
     this.unsubBars = this.feed.subscribeBars(symbol, interval, (bar) => {
@@ -1056,21 +1126,35 @@ export class App {
         ]) }),
       ),
     ));
+    const active = this.st.alerts.filter((a) => a.active);
+    const triggered = this.st.alerts.filter((a) => !a.active);
     const list = h('div', { class: 'al-list' });
-    if (!this.st.alerts.length) list.append(h('div', { class: 'search-empty' }, 'No alerts yet. Hover the chart near the price axis and click + , or press Alt+A.'));
-    for (const a of [...this.st.alerts].reverse()) {
-      const { base, quote, ex } = pairLabel(a.symbol);
-      list.append(h('div', { class: 'al-row' + (a.active ? '' : ' fired'), onclick: () => a.symbol !== this.st.symbol && this.setSymbol(a.symbol) },
-        h('div', { class: 'al-main' },
-          h('div', { class: 'al-sym' }, exBadge(ex), h('b', {}, `${base}/${quote}`)),
-          h('div', { class: 'al-desc' }, `${COND_LABEL[a.cond]} ${fmtPrice(a.price)}${a.message ? ' · ' + a.message : ''}`),
-        ),
-        h('span', { class: 'al-state' }, a.active ? 'Active' : 'Triggered'),
-        h('button', { class: 'icon-btn', title: 'Edit', html: icon('edit'), onclick: (e: MouseEvent) => { e.stopPropagation(); this.editAlert(a); } }),
-        h('button', { class: 'wl-x', title: 'Delete', html: '&times;', onclick: (e: MouseEvent) => { e.stopPropagation(); this.deleteAlert(a.id); } }),
-      ));
+    if (!active.length && !triggered.length) {
+      list.append(h('div', { class: 'search-empty' }, 'No alerts yet. Hover the chart near the price axis and click + , or press Alt+A.'));
+    }
+    if (active.length) {
+      list.append(h('div', { class: 'al-section' }, `Active · ${active.length}`));
+      for (const a of [...active].reverse()) list.append(this.alertRow(a));
+    }
+    if (triggered.length) {
+      list.append(h('div', { class: 'al-section' }, `Triggered · ${triggered.length}`));
+      for (const a of [...triggered].reverse()) list.append(this.alertRow(a));
     }
     rp.append(list);
+  }
+
+  private alertRow(a: Alert) {
+    const { base, quote, ex } = pairLabel(a.symbol);
+    return h('div', { class: 'al-row' + (a.active ? '' : ' triggered'), onclick: () => a.symbol !== this.st.symbol && this.setSymbol(a.symbol) },
+      h('div', { class: 'al-main' },
+        h('div', { class: 'al-sym' }, exBadge(ex), h('b', {}, `${base}/${quote}`)),
+        h('div', { class: 'al-desc' }, `${COND_LABEL[a.cond]} ${fmtPrice(a.price)}${a.message ? ' · ' + a.message : ''}`),
+        !a.active && a.triggeredAt ? h('div', { class: 'al-time' }, `Triggered ${new Date(a.triggeredAt).toLocaleString()}`) : undefined,
+      ),
+      h('span', { class: 'al-state' }, a.active ? 'Active' : 'Triggered'),
+      h('button', { class: 'icon-btn', title: a.active ? 'Edit' : 'Edit & re-arm', html: icon('edit'), onclick: (e: MouseEvent) => { e.stopPropagation(); this.editAlert(a); } }),
+      h('button', { class: 'wl-x', title: 'Delete', html: '&times;', onclick: (e: MouseEvent) => { e.stopPropagation(); this.deleteAlert(a.id); } }),
+    );
   }
 
   private checkAlerts(symbol: string, price: number) {

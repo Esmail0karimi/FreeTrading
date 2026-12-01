@@ -262,6 +262,7 @@ export class Chart {
   onAddAlert: ((price: number) => void) | null = null;
   onMoveAlert: ((id: string, price: number) => void) | null = null;
   onContext: ((info: ContextInfo) => void) | null = null;
+  onViewChange: (() => void) | null = null;
 
   constructor(parent: HTMLElement) {
     this.root = document.createElement('div');
@@ -454,6 +455,18 @@ export class Chart {
     this.spacing = Math.max(4, Math.min(10, (this.W - this.axisW) / 140));
     this.rightOffset = 8;
     this.panes.forEach((p) => (p.autoScale = true));
+    this.invalidate();
+    this.onViewChange?.();
+  }
+
+  getView(): { spacing: number; rightOffset: number } {
+    return { spacing: this.spacing, rightOffset: this.rightOffset };
+  }
+
+  setView(v: { spacing?: number; rightOffset?: number }) {
+    if (typeof v.spacing === 'number' && isFinite(v.spacing)) this.spacing = Math.max(MIN_SPACING, Math.min(MAX_SPACING, v.spacing));
+    if (typeof v.rightOffset === 'number' && isFinite(v.rightOffset)) this.rightOffset = v.rightOffset;
+    this.clampOffset();
     this.invalidate();
   }
 
@@ -1614,6 +1627,7 @@ export class Chart {
     this.rightOffset = idxAt - this.lastIdx - 0.5 + (this.plotW - anchorX) / this.spacing;
     this.clampOffset();
     this.invalidate();
+    this.onViewChange?.();
   }
 
   private clampOffset() {
@@ -1717,14 +1731,14 @@ export class Chart {
 
       if (this.drag?.kind === 'create') {
         if (this.drag.d.type === 'channel') {
+          // stage 1: first click after the baseline drag sets the opposite side
           if (this.drag.stage === 1) {
             this.drag.d.pts[2] = this.pointAt(x, y);
-            this.drag.stage = 2;
+            this.finishCreate(this.drag.d);
           }
-          this.drag.x = x;
-          this.drag.y = y;
-          this.drag.moved = false;
-        } else this.finishCreate(this.drag.d);
+          return;
+        }
+        this.finishCreate(this.drag.d);
         return;
       }
 
@@ -1852,8 +1866,8 @@ export class Chart {
             break;
           case 'create': {
             const point = this.pointAt(x, y);
-            if (dr.d.type !== 'channel' || dr.stage === 0) dr.d.pts[1] = point;
-            else if (dr.d.type === 'channel' && dr.stage === 2) dr.d.pts[2] = point;
+            if (dr.d.type === 'channel' && dr.stage === 1) dr.d.pts[2] = point;
+            else dr.d.pts[1] = point;
             if (Math.hypot(x - dr.x, y - dr.y) > 4) dr.moved = true;
             break;
           }
@@ -1892,10 +1906,18 @@ export class Chart {
       if (cv.hasPointerCapture(e.pointerId)) cv.releasePointerCapture(e.pointerId);
       if (dr.kind === 'create') {
         if (dr.d.type === 'channel') {
-          if (dr.stage === 0) dr.stage = 1;
-          else if (dr.stage === 2) this.finishCreate(dr.d);
-          dr.moved = false;
-        } else if (dr.moved) this.finishCreate(dr.d);
+          if (dr.stage === 0) {
+            if (dr.moved) dr.stage = 1;
+            else {
+              // click without a drag: discard the zero-width channel
+              this.drawings = this.drawings.filter((d) => d !== dr.d);
+              this.finishCreate(dr.d);
+              return;
+            }
+          }
+          return;
+        }
+        if (dr.moved) this.finishCreate(dr.d);
         return;
       }
       if (dr.kind === 'brush') {
@@ -1905,6 +1927,7 @@ export class Chart {
       }
       if (dr.kind === 'alert') this.onMoveAlert?.(dr.a.id, dr.a.price);
       if (dr.kind === 'drawBody' || dr.kind === 'drawAnchor') this.onChange?.();
+      if (dr.kind === 'pan') this.onViewChange?.();
       this.drag = null;
       cv.style.cursor = 'crosshair';
       this.invalidate();

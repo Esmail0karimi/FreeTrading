@@ -465,6 +465,47 @@ select:focus {
   border-radius: 6px;
   box-shadow: var(--shadow);
 }
+.fav-bar {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  padding: 2px 3px;
+  background: var(--pane-bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: var(--shadow);
+}
+.fav-grip {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 30px;
+  color: var(--muted);
+  cursor: grab;
+  border-radius: 4px;
+}
+.fav-grip:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.fav-items {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+}
+.fav-items .tool-btn {
+  width: 30px;
+  height: 30px;
+}
+body.dragging-fav,
+body.dragging-fav * {
+  cursor: grabbing !important;
+}
 .db-name {
   font-size: 13px;
   color: var(--muted);
@@ -749,7 +790,32 @@ select:focus {
   font-size: 12px;
   color: var(--up);
 }
-.al-row.fired .al-state {
+.al-section {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 6px 14px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+  background: var(--panel-bg);
+  border-bottom: 1px solid var(--border);
+}
+.al-row.triggered {
+  border-left: 3px solid var(--down);
+  background: rgba(242, 54, 69, 0.07);
+}
+.al-row.triggered .al-state {
+  color: var(--down);
+}
+.al-row.triggered .al-main {
+  opacity: 0.85;
+}
+.al-time {
+  margin-top: 2px;
+  font-size: 11px;
   color: var(--muted);
 }
 .al-main {
