@@ -1,8 +1,10 @@
 /** Drawing tools: model, rendering and hit-testing. Coordinates are converted through the Coords bridge. */
 
+import type { Bar } from '../types';
+
 export type DrawingType =
   | 'trend' | 'ray' | 'extended' | 'arrow' | 'hline' | 'hray' | 'vline' | 'cross'
-  | 'rect' | 'fib' | 'channel' | 'brush' | 'text' | 'long' | 'short' | 'measure';
+  | 'rect' | 'fib' | 'channel' | 'brush' | 'text' | 'long' | 'short' | 'measure' | 'vrp';
 
 export type ToolId = 'cursor' | DrawingType;
 
@@ -20,6 +22,7 @@ export interface Drawing {
   text?: string;
   locked?: boolean;
   fill?: boolean;
+  hidden?: boolean;
 }
 
 export interface DrawingStyle {
@@ -54,14 +57,14 @@ export interface DrawTheme {
 /** number of clicks/points needed to create a drawing; 1 = single click; 0 = freehand */
 export const TOOL_POINTS: Record<DrawingType, number> = {
   trend: 2, ray: 2, extended: 2, arrow: 2, hline: 1, hray: 1, vline: 1, cross: 1,
-  rect: 2, fib: 2, channel: 3, brush: 0, text: 1, long: 1, short: 1, measure: 2,
+  rect: 2, fib: 2, channel: 3, brush: 0, text: 1, long: 1, short: 1, measure: 2, vrp: 2,
 };
 
 export const TOOL_NAMES: Record<ToolId, string> = {
   cursor: 'Cross', trend: 'Trend Line', ray: 'Ray', extended: 'Extended Line', arrow: 'Arrow',
   hline: 'Horizontal Line', hray: 'Horizontal Ray', vline: 'Vertical Line', cross: 'Cross Line',
   rect: 'Rectangle', fib: 'Fib Retracement', channel: 'Parallel Channel', brush: 'Brush', text: 'Text',
-  long: 'Long Position', short: 'Short Position', measure: 'Measure',
+  long: 'Long Position', short: 'Short Position', measure: 'Measure', vrp: 'Fixed Range Volume Profile',
 };
 
 export const FIB_LEVELS: { v: number; color: string }[] = [
@@ -81,8 +84,38 @@ export function defaultColor(type: DrawingType): string {
     case 'rect': return '#9c27b0';
     case 'text': return '#2962ff';
     case 'brush': return '#f23645';
+    case 'vrp': return '#00bcd4';
     default: return '#2962ff';
   }
+}
+
+/** Price range + volume bins for a fixed-range volume profile over bars[i0..i1]. */
+export function vrpProfile(bars: Bar[], i0: number, i1: number): { pmin: number; pmax: number; vol: number[]; maxV: number; poc: number } | null {
+  i0 = Math.max(0, Math.min(bars.length - 1, i0));
+  i1 = Math.max(0, Math.min(bars.length - 1, i1));
+  if (i1 < i0) [i0, i1] = [i1, i0];
+  let pmin = Infinity, pmax = -Infinity;
+  for (let i = i0; i <= i1; i++) {
+    if (bars[i].low < pmin) pmin = bars[i].low;
+    if (bars[i].high > pmax) pmax = bars[i].high;
+  }
+  if (!isFinite(pmin) || pmax <= pmin) return null;
+  const bins = 48;
+  const vol = new Array<number>(bins).fill(0);
+  for (let i = i0; i <= i1; i++) {
+    const b = bars[i];
+    const v = b.volume ?? 0;
+    if (!v) continue;
+    const lo = (b.low - pmin) / (pmax - pmin);
+    const hi = (b.high - pmin) / (pmax - pmin);
+    const b0 = Math.max(0, Math.min(bins - 1, Math.floor(lo * bins)));
+    const b1 = Math.max(b0, Math.min(bins - 1, Math.floor(hi * bins)));
+    const span = b1 - b0 + 1;
+    for (let k = b0; k <= b1; k++) vol[k] += v / span;
+  }
+  let maxV = 0, poc = 0;
+  for (let k = 0; k < bins; k++) if (vol[k] > maxV) { maxV = vol[k]; poc = k; }
+  return { pmin, pmax, vol, maxV, poc };
 }
 
 let idSeq = 0;
@@ -214,7 +247,7 @@ export function moveAnchor(d: Drawing, idx: number, pt: Point) {
 export function moveBody(d: Drawing, orig: Drawing, dIdx: number, dPrice: number, c: Coords) {
   d.pts = orig.pts.map((p) => ({
     t: d.type === 'hline' ? p.t : c.indexToTime(c.timeToIndex(p.t) + dIdx),
-    p: d.type === 'vline' ? p.p : p.p + dPrice,
+    p: d.type === 'vline' || d.type === 'vrp' ? p.p : p.p + dPrice,
   }));
 }
 
@@ -222,7 +255,7 @@ export function moveBody(d: Drawing, orig: Drawing, dIdx: number, dPrice: number
 
 export type Hit = { part: 'body' } | { part: 'anchor'; idx: number };
 
-export function hitTest(d: Drawing, c: Coords, x: number, y: number, selected: boolean): Hit | null {
+export function hitTest(d: Drawing, c: Coords, x: number, y: number, selected: boolean, bars?: Bar[]): Hit | null {
   const tol = 6;
   if (selected) {
     const an = anchors(d, c);
@@ -231,6 +264,16 @@ export function hitTest(d: Drawing, c: Coords, x: number, y: number, selected: b
   const P = d.pts.map((p) => ({ x: c.timeToX(p.t), y: c.priceToY(p.p) }));
   const right = c.left + c.w;
   switch (d.type) {
+    case 'vrp': {
+      const prof = bars ? vrpProfile(bars, c.timeToIndex(d.pts[0].t), c.timeToIndex(d.pts[1].t)) : null;
+      const x1 = Math.min(P[0].x, P[1].x) - tol, x2 = Math.max(P[0].x, P[1].x) + tol;
+      if (prof) {
+        const y1 = c.priceToY(prof.pmax) - tol, y2 = c.priceToY(prof.pmin) + tol;
+        return x >= x1 && x <= x2 && y >= y1 && y <= y2 ? { part: 'body' } : null;
+      }
+      const y1 = Math.min(P[0].y, P[1].y) - tol, y2 = Math.max(P[0].y, P[1].y) + tol;
+      return x >= x1 && x <= x2 && y >= y1 && y <= y2 ? { part: 'body' } : null;
+    }
     case 'trend':
     case 'arrow':
       return distToSeg(x, y, P[0].x, P[0].y, P[1].x, P[1].y) <= tol ? { part: 'body' } : null;
@@ -288,7 +331,7 @@ export function hitTest(d: Drawing, c: Coords, x: number, y: number, selected: b
 
 /* ------------------------------------------------------------------ render */
 
-export function renderDrawing(ctx: CanvasRenderingContext2D, d: Drawing, c: Coords, th: DrawTheme, selected: boolean, hovered: boolean) {
+export function renderDrawing(ctx: CanvasRenderingContext2D, d: Drawing, c: Coords, th: DrawTheme, selected: boolean, hovered: boolean, bars?: Bar[]) {
   const P = d.pts.map((p) => ({ x: c.timeToX(p.t), y: c.priceToY(p.p) }));
   if (!P.length) return;
   const right = c.left + c.w;
@@ -424,6 +467,34 @@ export function renderDrawing(ctx: CanvasRenderingContext2D, d: Drawing, c: Coor
       const bars = Math.round(c.timeToIndex(d.pts[1].t) - c.timeToIndex(d.pts[0].t));
       const txt = `${c.formatPrice(dp)} (${pct.toFixed(2)}%)\n${bars} bars, ${fmtDuration(d.pts[1].t - d.pts[0].t)}`;
       label(ctx, txt, x + w / 2, up ? y - 26 : y + h + 26, col);
+      break;
+    }
+    case 'vrp': {
+      const prof = bars ? vrpProfile(bars, c.timeToIndex(d.pts[0].t), c.timeToIndex(d.pts[1].t)) : null;
+      if (prof) {
+        const x0 = Math.min(P[0].x, P[1].x), x1 = Math.max(P[0].x, P[1].x);
+        const yTop = c.priceToY(prof.pmax), yBot = c.priceToY(prof.pmin);
+        const bins = prof.vol.length;
+        const binH = (yBot - yTop) / bins;
+        ctx.strokeStyle = hexA(d.color, 0.6);
+        ctx.lineWidth = 1;
+        ctx.setLineDash([3, 3]);
+        line(x0, yTop, x0, yBot);
+        line(x1, yTop, x1, yBot);
+        ctx.setLineDash([]);
+        const maxBar = Math.max(30, Math.min(170, Math.max(40, c.left + c.w - x1) * 0.35));
+        ctx.fillStyle = hexA(d.color, d.fill === false ? 0.25 : 0.5);
+        for (let k = 0; k < bins; k++) {
+          if (!prof.vol[k]) continue;
+          ctx.fillRect(x1 + 2, yTop + k * binH + 0.5, (prof.vol[k] / prof.maxV) * maxBar, Math.max(1, binH - 1));
+        }
+        const pocY = yTop + prof.poc * binH + binH / 2;
+        ctx.strokeStyle = d.color;
+        ctx.lineWidth = d.width + 1;
+        line(x1, pocY, x1 + maxBar + 2, pocY);
+        const pocPrice = prof.pmax - ((prof.poc + 0.5) / bins) * (prof.pmax - prof.pmin);
+        label(ctx, `POC ${c.formatPrice(pocPrice)}`, x1 + maxBar / 2 + 2, pocY - 11, hexA(d.color, 0.9), th.bg);
+      }
       break;
     }
     case 'long':

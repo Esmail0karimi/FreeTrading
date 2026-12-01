@@ -105,6 +105,7 @@ export interface ChartState {
   indicators: IndicatorInstance[];
   style?: ChartStyle;
   drawingStyles?: Partial<Record<DrawingType, DrawingStyle>>;
+  view?: { spacing: number; rightOffset: number };
 }
 
 export interface ContextInfo {
@@ -246,6 +247,7 @@ export class Chart {
 
   private mouse: { x: number; y: number } | null = null;
   private crossIdx: number | null = null;
+  private savedStretches: Record<string, number> | null = null;
   private dirty = true;
   private raf = 0;
   private historyLoading = false;
@@ -452,6 +454,7 @@ export class Chart {
   }
 
   resetView() {
+    this.pushViewUndo();
     this.spacing = Math.max(4, Math.min(10, (this.W - this.axisW) / 140));
     this.rightOffset = 8;
     this.panes.forEach((p) => (p.autoScale = true));
@@ -575,6 +578,7 @@ export class Chart {
       indicators: JSON.parse(JSON.stringify(this.indicators)),
       style: { ...this.style },
       drawingStyles: JSON.parse(JSON.stringify(this.drawingStyles)),
+      view: this.getView(),
     };
   }
 
@@ -583,6 +587,8 @@ export class Chart {
     this.drawings = (s.drawings ?? []).map((d) => ({ ...d, pts: d.pts.map((p) => ({ ...p })) }));
     this.style = { ...(s.style ?? {}) };
     this.drawingStyles = JSON.parse(JSON.stringify(s.drawingStyles ?? {}));
+    this.savedStretches = null;
+    if (s.view) this.setView(s.view);
     this.panes.slice(1).forEach((p) => p.legend.remove());
     this.panes = [this.panes[0]];
     this.indicators = [];
@@ -674,16 +680,22 @@ export class Chart {
   undo() {
     const s = this.undoStack.pop();
     if (!s) return;
+    const before = this.getView();
     this.redoStack.push(JSON.stringify(this.getState()));
-    this.setState(JSON.parse(s));
+    const st = JSON.parse(s) as ChartState;
+    this.setState(st);
+    if (st.view && (st.view.spacing !== before.spacing || st.view.rightOffset !== before.rightOffset)) this.onViewChange?.();
     this.onChange?.();
   }
 
   redo() {
     const s = this.redoStack.pop();
     if (!s) return;
+    const before = this.getView();
     this.undoStack.push(JSON.stringify(this.getState()));
-    this.setState(JSON.parse(s));
+    const st = JSON.parse(s) as ChartState;
+    this.setState(st);
+    if (st.view && (st.view.spacing !== before.spacing || st.view.rightOffset !== before.rightOffset)) this.onViewChange?.();
     this.onChange?.();
   }
 
@@ -691,6 +703,15 @@ export class Chart {
     this.undoStack.push(JSON.stringify(this.getState()));
     if (this.undoStack.length > 120) this.undoStack.shift();
     this.redoStack = [];
+  }
+
+  /** undo entry for view changes, debounced so a zoom/pan gesture records one step */
+  private lastViewPush = 0;
+  private pushViewUndo() {
+    const now = Date.now();
+    if (now - this.lastViewPush < 700) return;
+    this.lastViewPush = now;
+    this.pushUndo();
   }
 
   private select(d: Drawing | null) {
@@ -835,15 +856,58 @@ export class Chart {
 
   private layoutPanes() {
     const total = this.H - TIME_AXIS_H;
-    const sum = this.panes.reduce((a, p) => a + p.stretch, 0);
+    const visible = this.panes.filter((p) => p.stretch > 0);
+    const sum = visible.reduce((a, p) => a + p.stretch, 0) || 1;
+    const lastVis = this.panes.length ? this.panes.filter((p) => p.stretch > 0).pop()! : null;
     let y = 0;
-    this.panes.forEach((p, i) => {
-      const hh = i === this.panes.length - 1 ? total - y : Math.round((p.stretch / sum) * total);
+    this.panes.forEach((p) => {
+      if (p.stretch <= 0) {
+        p.top = y;
+        p.h = 0;
+        p.legend.style.display = 'none';
+        return;
+      }
+      const hh = p === lastVis ? total - y : Math.round((p.stretch / sum) * total);
       p.top = y;
-      p.h = Math.max(30, hh - (i < this.panes.length - 1 ? 1 : 0));
+      p.h = Math.max(30, hh - (p === lastVis ? 0 : 1));
+      p.legend.style.display = '';
       p.legend.style.top = y + 6 + 'px';
       y += hh;
     });
+  }
+
+  /** collapse / restore all oscillator panes (double-click on the main pane) */
+  togglePanesCollapsed(): boolean {
+    const subs = this.panes.slice(1);
+    if (!subs.length) return false;
+    if (this.savedStretches && Object.keys(this.savedStretches).length) {
+      subs.forEach((p) => {
+        const s = this.savedStretches![p.id];
+        if (s) p.stretch = s;
+      });
+      this.savedStretches = null;
+    } else {
+      if (!subs.some((p) => p.stretch > 0)) return false;
+      this.savedStretches = {};
+      subs.forEach((p) => (this.savedStretches![p.id] = p.stretch));
+      subs.forEach((p) => (p.stretch = 0));
+    }
+    this.layoutPanes();
+    this.invalidate();
+    return true;
+  }
+
+  /** hide or show a drawing (hidden drawings are kept in state but not drawn or hit) */
+  setDrawingHidden(d: Drawing, hidden: boolean) {
+    this.pushUndo();
+    d.hidden = hidden;
+    if (hidden && this.selected === d) this.select(null);
+    this.invalidate();
+    this.onChange?.();
+  }
+
+  getHidden(): Drawing[] {
+    return this.drawings.filter((d) => d.hidden);
   }
 
   private paneAt(y: number): Pane | null {
@@ -1490,7 +1554,10 @@ export class Chart {
     ctx.clip();
     const c = this.coords();
     const th = { text: this.colText, bg: this.colBg, up: this.colUp, down: this.colDown, accent: this.theme.accent };
-    for (const d of this.drawings) renderDrawing(ctx, d, c, th, d === this.selected, d === this.hovered);
+    for (const d of this.drawings) {
+      if (d.hidden) continue;
+      renderDrawing(ctx, d, c, th, d === this.selected, d === this.hovered, this.bars);
+    }
     ctx.restore();
   }
 
@@ -1612,7 +1679,8 @@ export class Chart {
     const c = this.coords();
     for (let i = this.drawings.length - 1; i >= 0; i--) {
       const d = this.drawings[i];
-      const hit = hitTest(d, c, x, y, d === this.selected);
+      if (d.hidden) continue;
+      const hit = hitTest(d, c, x, y, d === this.selected, this.bars);
       if (hit) return { d, h: hit };
     }
     return null;
@@ -1623,6 +1691,7 @@ export class Chart {
     const idxAt = this.xToIndex(anchorX);
     const ns = Math.max(MIN_SPACING, Math.min(MAX_SPACING, this.spacing * factor));
     if (ns === this.spacing) return;
+    this.pushViewUndo();
     this.spacing = ns;
     this.rightOffset = idxAt - this.lastIdx - 0.5 + (this.plotW - anchorX) / this.spacing;
     this.clampOffset();
@@ -1712,12 +1781,15 @@ export class Chart {
         else {
           const hit = this.drawingAt(x, y);
           if (hit && hit.d.type === 'text') {
-          const t = prompt('Text', hit.d.text ?? '');
-          if (t !== null) {
-            this.select(hit.d);
-            this.updateSelected({ text: t });
+            const t = prompt('Text', hit.d.text ?? '');
+            if (t !== null) {
+              this.select(hit.d);
+              this.updateSelected({ text: t });
+            }
+          } else {
+            // double-click on the candles toggles the oscillator panes
+            this.togglePanesCollapsed();
           }
-        }
         }
       }
       this.invalidate();
@@ -1803,6 +1875,7 @@ export class Chart {
         }
       }
       this.select(null);
+      this.pushViewUndo();
       this.drag = { kind: 'pan', x, y, offset: this.rightOffset, pane, min: pane.min, max: pane.max };
       cv.style.cursor = 'grabbing';
       this.invalidate();

@@ -11,6 +11,27 @@ export interface Watchlist {
   collapsed?: string[];
   flags?: Record<string, string>;
   flagFilter?: string;
+  /** starred lists show as compact pills under the panel head */
+  starred?: boolean;
+  /** flag-based list: auto-filled with symbols flagged this color across all lists */
+  flagList?: string;
+}
+
+/** Symbols carrying the given flag color across all regular lists (deduped). */
+export function listItems(list: Watchlist, all: Watchlist[]): string[] {
+  if (!list.flagList) return list.items;
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const l of all) {
+    if (l.flagList) continue;
+    for (const [sym, c] of Object.entries(l.flags ?? {})) {
+      if (c === list.flagList && !seen.has(sym)) {
+        seen.add(sym);
+        out.push(sym);
+      }
+    }
+  }
+  return out;
 }
 
 export const FLAG_COLORS = [
@@ -43,14 +64,20 @@ let drag: { from: number } | null = null;
 
 export function renderWatchlistPanel(rp: HTMLElement, host: WatchlistHost): HTMLElement {
   const list = host.lists().find((l) => l.id === host.activeId()) ?? host.lists()[0];
+  const rerender = () => {
+    rp.innerHTML = '';
+    renderWatchlistPanel(rp, host);
+  };
+  const flagColor = list.flagList ? FLAG_COLORS.find((c) => c.id === list.flagList)?.value : undefined;
   const nameBtn = h('button', { class: 'wl-name', title: 'Switch watchlist', onclick: () => openListMenu(nameBtn, host, () => rerender()) },
+    flagColor ? h('span', { class: 'flag-dot', style: { '--flag': flagColor } as any }) : null,
     h('span', {}, list.name), h('span', { class: 'wl-caret', html: icon('chevron') }));
   const head = h('div', { class: 'panel-head' },
     nameBtn,
     h('div', { class: 'panel-actions' },
-      h('button', { class: 'icon-btn', title: 'Add symbol', html: icon('plus'), onclick: () => host.openAddSymbol() }),
-      h('button', { class: 'icon-btn', title: 'Add section', html: icon('folder'), onclick: () => addSection(list, host, () => rerender()) }),
-      h('button', { class: 'icon-btn' + (list.flagFilter ? ' active' : ''), title: 'Filter by color flag', html: icon('palette'), onclick: (e: MouseEvent) => openMenu(e.currentTarget as HTMLElement, [
+      list.flagList ? null : h('button', { class: 'icon-btn', title: 'Add symbol', html: icon('plus'), onclick: () => host.openAddSymbol() }),
+      list.flagList ? null : h('button', { class: 'icon-btn', title: 'Add section', html: icon('folder'), onclick: () => addSection(list, host, () => rerender()) }),
+      list.flagList ? null : h('button', { class: 'icon-btn' + (list.flagFilter ? ' active' : ''), title: 'Filter by color flag', html: icon('palette'), onclick: (e: MouseEvent) => openMenu(e.currentTarget as HTMLElement, [
         { label: 'All colors', active: !list.flagFilter, onClick: () => { list.flagFilter = undefined; host.changed(); rerender(); } },
         { separator: true },
         ...FLAG_COLORS.map((c) => ({ label: c.name, icon: `<span class="flag-dot" style="--flag:${c.value}"></span>`, active: list.flagFilter === c.id, onClick: () => { list.flagFilter = c.id; host.changed(); rerender(); } })),
@@ -60,10 +87,37 @@ export function renderWatchlistPanel(rp: HTMLElement, host: WatchlistHost): HTML
   );
   const cols = h('div', { class: 'wl-cols' }, h('span', {}, 'Symbol'), h('span', {}, 'Last'), h('span', {}, 'Chg%'), h('span', {}));
   const body = h('div', { class: 'wl-list' });
-  const rerender = () => {
-    rp.innerHTML = '';
-    renderWatchlistPanel(rp, host);
-  };
+
+  /* compact row of other starred lists, under the active list name */
+  let starsRow: HTMLElement | null = null;
+  const starred = host.lists().filter((l) => l.starred && l.id !== list.id);
+  if (starred.length) {
+    starsRow = h('div', { class: 'wl-stars' });
+    for (const s of starred) {
+      starsRow.append(h('button', { class: 'wl-star-pill', title: `Switch to "${s.name}"`, onclick: () => { host.setActive(s.id); rerender(); } },
+        h('span', { class: 'wl-star-ic', html: icon('starFill') }), h('span', {}, s.name)));
+    }
+  }
+
+  /* flag-based lists are auto-filled and read-only */
+  if (list.flagList) {
+    const items = listItems(list, host.lists());
+    if (!items.length) body.append(h('div', { class: 'search-empty' }, 'No symbols carry this flag yet. Flag symbols in your lists and they will appear here.'));
+    for (const item of items) {
+      const t = host.ticker(item);
+      const { base, quote } = pairLabel(item);
+      const row = h('div', { class: 'wl-row' + (item === host.currentSymbol() ? ' active' : ''), onclick: () => host.openSymbol(item) },
+        h('span', { class: 'wl-sym' }, h('b', {}, base), h('small', {}, quote)),
+        h('span', { class: 'wl-last' }, t ? fmtPrice(t.last) : '—'),
+        h('span', { class: 'wl-chg ' + (t ? (t.changePct >= 0 ? 'up' : 'down') : '') }, t ? fmtPct(t.changePct) : ''),
+        h('span', { class: 'wl-actions' }, h('span', { class: 'flag-dot', style: { '--flag': flagColor } as any })),
+      );
+      row.dataset.sym = item;
+      body.append(row);
+    }
+    rp.append(head, ...(starsRow ? [starsRow] : []), cols, body);
+    return body;
+  }
 
   let sectionRows: HTMLElement | null = null;
   let sectionInner: HTMLElement | null = null;
@@ -182,7 +236,7 @@ export function renderWatchlistPanel(rp: HTMLElement, host: WatchlistHost): HTML
     (sectionInner ?? body).append(row);
   });
   if (!list.items.length) body.append(h('div', { class: 'search-empty' }, 'This watchlist is empty. Click + to add symbols.'));
-  rp.append(head, cols, body);
+  rp.append(head, ...(starsRow ? [starsRow] : []), cols, body);
   return body;
 }
 
@@ -237,9 +291,10 @@ function addSection(list: Watchlist, host: WatchlistHost, rerender: () => void) 
 function openListMenu(anchor: HTMLElement, host: WatchlistHost, rerender: () => void) {
   const lists = host.lists();
   const cur = lists.find((l) => l.id === host.activeId())!;
+  const countOf = (l: Watchlist) => (l.flagList ? 'auto' : l.items.filter((x) => !isSection(x)).length);
   const items: MenuItem[] = [
     { label: 'Watchlists', header: true },
-    ...lists.map((l) => ({ label: `${l.name}  (${l.items.filter((x) => !isSection(x)).length})`, active: l.id === cur.id, onClick: () => {
+    ...lists.map((l) => ({ label: `${l.name}  (${countOf(l)})${l.starred ? '  ★' : ''}`, active: l.id === cur.id, onClick: () => {
       host.setActive(l.id);
       rerender();
     } })),
@@ -250,6 +305,20 @@ function openListMenu(anchor: HTMLElement, host: WatchlistHost, rerender: () => 
       const nl: Watchlist = { id: Math.random().toString(36).slice(2, 10), name: n, items: [] };
       lists.push(nl);
       host.setActive(nl.id);
+      host.changed();
+      rerender();
+    } },
+    { label: 'Create flag list…', icon: icon('palette'), submenu: [
+      ...FLAG_COLORS.map((c) => ({ label: c.name, icon: `<span class="flag-dot" style="--flag:${c.value}"></span>`, onClick: () => {
+        const nl: Watchlist = { id: Math.random().toString(36).slice(2, 10), name: `${c.name} flags`, items: [], flagList: c.id };
+        lists.push(nl);
+        host.setActive(nl.id);
+        host.changed();
+        rerender();
+      } })),
+    ] },
+    { label: cur.starred ? 'Unstar list' : 'Star list', icon: icon(cur.starred ? 'starFill' : 'star'), onClick: () => {
+      cur.starred = !cur.starred;
       host.changed();
       rerender();
     } },
@@ -277,7 +346,28 @@ function openListMenu(anchor: HTMLElement, host: WatchlistHost, rerender: () => 
       rerender();
     } },
   ];
-  if (lists.length > 1) {
+  if (cur.flagList) {
+    // flag lists are auto-filled and read-only: keep only the actions that make sense
+    const find = (label: string) => items.find((it) => it.label === label)!;
+    const keep: MenuItem[] = [
+      { label: 'Watchlists', header: true },
+      ...lists.map((l) => ({ label: `${l.name}  (${countOf(l)})${l.starred ? '  ★' : ''}`, active: l.id === cur.id, onClick: () => { host.setActive(l.id); rerender(); } })),
+      { separator: true },
+      find('Create new list…'),
+      find('Create flag list…'),
+      find(cur.starred ? 'Unstar list' : 'Star list'),
+      find('Rename list…'),
+    ];
+    if (lists.length > 1) keep.push({ label: 'Delete list', danger: true, icon: icon('trash'), onClick: () => {
+      if (!confirm(`Delete watchlist "${cur.name}"?`)) return;
+      const i = lists.indexOf(cur);
+      lists.splice(i, 1);
+      host.setActive(lists[0].id);
+      host.changed();
+      rerender();
+    } });
+    items.splice(0, items.length, ...keep);
+  } else if (lists.length > 1) {
     items.push({ label: 'Delete list', danger: true, icon: icon('trash'), onClick: () => {
       if (!confirm(`Delete watchlist "${cur.name}"?`)) return;
       const i = lists.indexOf(cur);

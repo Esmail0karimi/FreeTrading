@@ -8,7 +8,7 @@ import { icon } from './ui/icons';
 import { closeMenu, exBadge, fmtPct, fmtPrice, h, openContextMenu, openMenu, openModal, toast, type MenuItem } from './ui/dom';
 import { openChartSettings, openIndicatorSettings } from './ui/settings';
 import { COND_LABEL, openAlertDialog, type Alert, type AlertDefaults } from './ui/alerts';
-import { isSection, renderWatchlistPanel, SECTION, updateWatchRow, type Watchlist, type WatchlistHost } from './ui/watchlist';
+import { isSection, listItems, renderWatchlistPanel, SECTION, updateWatchRow, type Watchlist, type WatchlistHost } from './ui/watchlist';
 import { openSymbolSearch } from './ui/search';
 import { notify, playSound } from './ui/sound';
 
@@ -135,6 +135,7 @@ export class App {
       if (this.rightTab === 'alerts') this.buildRightPanel();
     };
     this.chart.onContext = (info) => this.openChartContext(info);
+    window.addEventListener('resize', () => this.applyFavBarPos());
     this.feed.onModeChange = () => {
       this.renderFeedBadge();
       toast(this.feed.mode === 'demo' ? 'Live data unreachable – switched to offline demo data' : 'Live data enabled');
@@ -166,13 +167,14 @@ export class App {
     const favGrip = h('button', { class: 'fav-grip', title: 'Drag to move quick-access tools', html: icon('grip') });
     this.favoriteToolsEl = h('div', { class: 'fav-items' });
     favBar.append(favGrip, this.favoriteToolsEl);
-    const chartArea = h('div', { class: 'chart-area' }, chartEl, favBar, drawingBar);
+    const chartArea = h('div', { class: 'chart-area' }, chartEl, drawingBar);
     this.favBar = favBar;
     const resizer = h('div', { class: 'panel-resizer' });
     const right = h('div', { class: 'right-panel' });
     const rightBar = h('div', { class: 'right-bar' });
     const bottom = h('div', { class: 'bottom-bar' });
     this.root.append(h('div', { class: 'layout' }, header, h('div', { class: 'main-row' }, left, h('div', { class: 'center-col' }, chartArea, bottom), resizer, right, rightBar)));
+    document.body.append(favBar);
     Object.assign(this.el, { header, left, chartArea, chart: chartEl, drawingBar, favBar, right, rightBar, bottom, resizer });
     right.style.width = this.st.panelWidth + 'px';
     this.bindPanelResize();
@@ -332,6 +334,7 @@ export class App {
         { label: TOOL_NAMES[d.type], header: true },
         { label: 'Settings…', icon: icon('settings'), onClick: () => this.openDrawingSettings(d) },
         { label: 'Clone', icon: icon('copy'), onClick: () => this.chart.cloneDrawing(d) },
+        { label: 'Hide', icon: icon('eyeOff'), onClick: () => this.chart.setDrawingHidden(d, true) },
         { label: d.locked ? 'Unlock' : 'Lock', icon: icon('lockDraw'), onClick: () => this.chart.updateSelected({ locked: !d.locked }) },
         { label: 'Remove', danger: true, icon: icon('trash'), onClick: () => this.chart.deleteDrawing(d) },
         { separator: true },
@@ -386,6 +389,20 @@ export class App {
       { label: 'Auto scale', icon: icon('reset'), onClick: () => this.chart.autoScaleAll() },
       { label: 'Reset chart view', hint: 'Alt+R', icon: icon('reset'), onClick: () => this.chart.resetView() },
       { separator: true },
+      ...(() => {
+        const hidden = this.chart.getHidden();
+        return hidden.length
+          ? [{
+              label: `Show hidden drawings (${hidden.length})`,
+              icon: icon('eye'),
+              submenu: [
+                ...hidden.map((d) => ({ label: TOOL_NAMES[d.type], onClick: () => this.chart.setDrawingHidden(d, false) })),
+                { separator: true },
+                { label: 'Show all hidden', onClick: () => hidden.forEach((d) => this.chart.setDrawingHidden(d, false)) },
+              ],
+            } as MenuItem]
+          : [];
+      })(),
       { label: 'Copy link to chart', icon: icon('copy'), onClick: () => this.copyLink() },
       { label: 'Snapshot (PNG)', icon: icon('camera'), onClick: () => this.snapshot() },
       { label: 'Remove all drawings', danger: true, icon: icon('trash'), onClick: () => this.chart.clearDrawings() },
@@ -419,7 +436,7 @@ export class App {
       h('div', { class: 'form-row' }, sw, custom),
       h('div', { class: 'form-section' }, 'Width'),
       widths,
-      ...(d.type === 'fib' || d.type === 'channel' || d.type === 'rect' ? [h('div', { class: 'form-section' }, 'Background'), h('label', { class: 'form-row check' }, fill, h('span', {}, 'Show background fill'))] : []),
+      ...(d.type === 'fib' || d.type === 'channel' || d.type === 'rect' || d.type === 'vrp' ? [h('div', { class: 'form-section' }, 'Background'), h('label', { class: 'form-row check' }, fill, h('span', {}, 'Show background fill'))] : []),
       ...(d.type === 'text' ? [h('div', { class: 'form-section' }, 'Text'), h('button', { class: 'btn', onclick: () => { const t = prompt('Text', d.text ?? ''); if (t !== null) this.chart.updateSelected({ text: t }); } }, 'Edit text…')] : []),
     );
     const m = openModal(TOOL_NAMES[d.type], body, { width: 360 });
@@ -433,7 +450,7 @@ export class App {
     const groups: ToolId[][] = [
       ['cursor'],
       ['trend', 'ray', 'extended', 'arrow', 'hline', 'hray', 'vline', 'cross'],
-      ['fib'],
+      ['fib', 'vrp'],
       ['rect', 'brush', 'channel'],
       ['text'],
       ['long', 'short'],
@@ -526,13 +543,10 @@ export class App {
     const has = this.st.favoriteTools.length > 0;
     bar.classList.toggle('hidden', !has);
     if (!has) return;
-    const area = this.el.chartArea.getBoundingClientRect();
     requestAnimationFrame(() => {
-      const w = bar.offsetWidth;
-      const hgt = bar.offsetHeight;
-      const maxX = Math.max(0, area.width - w);
-      const maxY = Math.max(0, area.height - hgt);
-      const pos = this.st.favBarPos ?? { x: Math.round(maxX / 2), y: 10 };
+      const maxX = Math.max(0, window.innerWidth - bar.offsetWidth);
+      const maxY = Math.max(0, window.innerHeight - bar.offsetHeight);
+      const pos = this.st.favBarPos ?? { x: Math.round(maxX / 2), y: 8 };
       const x = Math.max(0, Math.min(maxX, pos.x));
       const y = Math.max(0, Math.min(maxY, pos.y));
       bar.style.left = x + 'px';
@@ -546,9 +560,8 @@ export class App {
     let origX = 0;
     let origY = 0;
     const move = (e: PointerEvent) => {
-      const area = this.el.chartArea.getBoundingClientRect();
-      const maxX = Math.max(0, area.width - bar.offsetWidth);
-      const maxY = Math.max(0, area.height - bar.offsetHeight);
+      const maxX = Math.max(0, window.innerWidth - bar.offsetWidth);
+      const maxY = Math.max(0, window.innerHeight - bar.offsetHeight);
       const x = Math.max(0, Math.min(maxX, origX + e.clientX - startX));
       const y = Math.max(0, Math.min(maxY, origY + e.clientY - startY));
       bar.style.left = x + 'px';
@@ -565,11 +578,10 @@ export class App {
       e.preventDefault();
       e.stopPropagation();
       const r = bar.getBoundingClientRect();
-      const area = this.el.chartArea.getBoundingClientRect();
       startX = e.clientX;
       startY = e.clientY;
-      origX = r.left - area.left;
-      origY = r.top - area.top;
+      origX = r.left;
+      origY = r.top;
       document.body.classList.add('dragging-fav');
       document.addEventListener('pointermove', move);
       document.addEventListener('pointerup', up);
@@ -616,9 +628,10 @@ export class App {
     for (const w of [1, 2, 3, 4]) widths.append(h('button', { class: 'wbtn' + (d.width === w ? ' active' : ''), title: `${w}px`, onclick: () => { this.chart.updateSelected({ width: w }); this.chart.setDrawingStyle(d.type, { width: w }); this.renderDrawingBar(this.chart.getSelected()); } }, h('span', { style: { height: w + 'px' } })));
     const items: HTMLElement[] = [h('span', { class: 'db-name' }, TOOL_NAMES[d.type]), sw, widths];
     if (d.type === 'text') items.push(h('button', { class: 'hbtn', onclick: () => { const t = prompt('Text', d.text ?? ''); if (t !== null) this.chart.updateSelected({ text: t }); } }, 'Edit text'));
-    if (d.type === 'fib' || d.type === 'channel' || d.type === 'rect') items.push(h('label', { class: 'fill-toggle' }, h('input', { type: 'checkbox', checked: d.fill !== false, onchange: (e: Event) => { this.chart.updateSelected({ fill: (e.currentTarget as HTMLInputElement).checked }); } }), h('span', {}, 'Fill')));
+    if (d.type === 'fib' || d.type === 'channel' || d.type === 'rect' || d.type === 'vrp') items.push(h('label', { class: 'fill-toggle' }, h('input', { type: 'checkbox', checked: d.fill !== false, onchange: (e: Event) => { this.chart.updateSelected({ fill: (e.currentTarget as HTMLInputElement).checked }); } }), h('span', {}, 'Fill')));
     if (d.type === 'hline' || d.type === 'hray') items.push(h('button', { class: 'hbtn', title: 'Create alert at this level', html: icon('bellPlus'), onclick: () => this.createAlert(d.pts[0].p) }));
     items.push(
+      h('button', { class: 'hbtn icon-only' + (d.hidden ? ' active' : ''), title: d.hidden ? 'Show' : 'Hide', html: icon(d.hidden ? 'eye' : 'eyeOff'), onclick: () => { this.chart.setDrawingHidden(d, !d.hidden); this.renderDrawingBar(this.chart.getSelected()); } }),
       h('button', { class: 'hbtn icon-only', title: 'Settings', html: icon('settings'), onclick: () => this.openDrawingSettings(d) }),
       h('button', { class: 'hbtn icon-only' + (d.locked ? ' active' : ''), title: d.locked ? 'Unlock' : 'Lock', html: icon('lockDraw'), onclick: () => { this.chart.updateSelected({ locked: !d.locked }); this.renderDrawingBar(this.chart.getSelected()); } }),
       h('button', { class: 'hbtn icon-only', title: 'Remove (Del)', html: icon('trash'), onclick: () => this.chart.deleteSelected() }),
@@ -877,7 +890,7 @@ export class App {
     this.unsubTickers = [];
     const ids = new Set<string>([
       this.st.symbol,
-      ...this.activeList().items.filter((x) => !isSection(x)),
+      ...listItems(this.activeList(), this.st.watchlists).filter((x) => !isSection(x)),
       ...this.st.alerts.filter((a) => a.active).map((a) => a.symbol),
     ]);
     for (const id of ids) {
@@ -1208,6 +1221,7 @@ export class App {
       ['Alt + A', 'Create alert'], ['Alt + S', 'Snapshot'], ['Alt + R', 'Reset chart view'], ['Ctrl + Z / Ctrl + Y', 'Undo / Redo'],
       ['Delete', 'Remove selected drawing'], ['Esc', 'Cancel drawing / deselect'], ['+ / −', 'Zoom in / out'], ['Shift + F', 'Fullscreen'],
       ['Mouse wheel', 'Zoom'], ['Drag chart', 'Pan (content follows the cursor)'], ['Drag price / time axis', 'Scale'], ['Double-click axis', 'Reset scale'],
+      ['Double-click chart', 'Hide / show oscillator panes'], ['Ctrl + Z', 'Undo last change (drawings, zoom, pan)'],
     ];
     const t = h('div', { class: 'shortcuts' });
     for (const [k, v] of rows) t.append(h('div', { class: 'sc-row' }, h('kbd', {}, k), h('span', {}, v)));

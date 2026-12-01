@@ -466,10 +466,10 @@ select:focus {
   box-shadow: var(--shadow);
 }
 .fav-bar {
-  position: absolute;
-  top: 10px;
-  left: 10px;
-  z-index: 6;
+  position: fixed;
+  top: 8px;
+  left: 50%;
+  z-index: 800;
   display: flex;
   align-items: center;
   gap: 1px;
@@ -737,6 +737,42 @@ body.dragging-fav * {
 .wl-flag:hover {
   background: var(--hover);
   border-radius: 3px;
+}
+.wl-stars {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 0 10px 6px;
+  border-bottom: 1px solid var(--border);
+  background: var(--panel-bg);
+}
+.wl-star-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 2px 8px;
+  font-size: 11px;
+  color: var(--muted);
+  background: var(--input-bg);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.wl-star-pill:hover {
+  color: var(--text);
+  border-color: var(--accent);
+}
+.wl-star-ic {
+  display: inline-flex;
+  color: var(--accent);
+  flex: none;
+}
+.wl-star-ic svg {
+  width: 10px;
+  height: 10px;
 }
 .flag-dot {
   display: inline-block;
