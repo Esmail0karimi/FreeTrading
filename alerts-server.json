@@ -60,9 +60,10 @@
       "symbol": "OKX:XSPY-USDT",
       "price": 741.6616101610999,
       "cond": "above",
-      "active": true,
+      "active": false,
       "once": true,
-      "message": ""
+      "message": "",
+      "triggeredAt": 1796218366076
     },
     {
       "id": "ltc48mu3",
