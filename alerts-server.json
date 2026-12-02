@@ -145,9 +145,10 @@
       "symbol": "OKX:XSKHY-USDT",
       "price": 135.3921880945078,
       "cond": "above",
-      "active": true,
+      "active": false,
       "once": true,
-      "message": ""
+      "message": "",
+      "triggeredAt": 1796223144914
     },
     {
       "id": "54srd1dw",
