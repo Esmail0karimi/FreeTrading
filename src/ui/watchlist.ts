@@ -88,15 +88,16 @@ export function renderWatchlistPanel(rp: HTMLElement, host: WatchlistHost): HTML
   const cols = h('div', { class: 'wl-cols' }, h('span', {}, 'Symbol'), h('span', {}, 'Last'), h('span', {}, 'Chg%'), h('span', {}));
   const body = h('div', { class: 'wl-list' });
 
-  /* quick-access box of all starred lists, above the column header */
+  /* quick-access box of all starred lists: first letter for regular lists, color dot for flag lists */
   let starsRow: HTMLElement | null = null;
   const starred = host.lists().filter((l) => l.starred);
   if (starred.length) {
     starsRow = h('div', { class: 'wl-stars' });
-    starsRow.append(h('span', { class: 'wl-stars-label', title: 'Starred watchlists — quick access', html: icon('starFill') }, 'Starred'));
     for (const s of starred) {
-      starsRow.append(h('button', { class: 'wl-star-pill' + (s.id === list.id ? ' active' : ''), title: `Switch to "${s.name}"`, onclick: () => { host.setActive(s.id); rerender(); } },
-        h('span', { class: 'wl-star-ic', html: icon('starFill') }), h('span', {}, s.name)));
+      const inner = s.flagList
+        ? h('span', { class: 'flag-dot', style: { '--flag': FLAG_COLORS.find((c) => c.id === s.flagList)?.value ?? 'transparent' } as any })
+        : h('span', {}, (s.name.trim().charAt(0) || '?').toUpperCase());
+      starsRow.append(h('button', { class: 'wl-star-pill' + (s.id === list.id ? ' active' : ''), title: `Switch to "${s.name}"`, onclick: () => { host.setActive(s.id); rerender(); } }, inner));
     }
   }
 
