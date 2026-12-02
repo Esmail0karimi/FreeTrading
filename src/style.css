@@ -741,10 +741,27 @@ body.dragging-fav * {
 .wl-stars {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 4px;
-  padding: 0 10px 6px;
-  border-bottom: 1px solid var(--border);
-  background: var(--panel-bg);
+  margin: 0 10px 6px;
+  padding: 4px 6px;
+  background: var(--input-bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.wl-stars-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-right: 2px;
+  font-size: 11px;
+  color: var(--muted);
+  flex: none;
+}
+.wl-stars-label svg {
+  width: 11px;
+  height: 11px;
+  color: var(--accent);
 }
 .wl-star-pill {
   display: inline-flex;
@@ -764,6 +781,11 @@ body.dragging-fav * {
 .wl-star-pill:hover {
   color: var(--text);
   border-color: var(--accent);
+}
+.wl-star-pill.active {
+  color: var(--text-strong);
+  border-color: var(--accent);
+  background: var(--active-bg);
 }
 .wl-star-ic {
   display: inline-flex;

@@ -88,13 +88,14 @@ export function renderWatchlistPanel(rp: HTMLElement, host: WatchlistHost): HTML
   const cols = h('div', { class: 'wl-cols' }, h('span', {}, 'Symbol'), h('span', {}, 'Last'), h('span', {}, 'Chg%'), h('span', {}));
   const body = h('div', { class: 'wl-list' });
 
-  /* compact row of other starred lists, under the active list name */
+  /* quick-access box of all starred lists, above the column header */
   let starsRow: HTMLElement | null = null;
-  const starred = host.lists().filter((l) => l.starred && l.id !== list.id);
+  const starred = host.lists().filter((l) => l.starred);
   if (starred.length) {
     starsRow = h('div', { class: 'wl-stars' });
+    starsRow.append(h('span', { class: 'wl-stars-label', title: 'Starred watchlists — quick access', html: icon('starFill') }, 'Starred'));
     for (const s of starred) {
-      starsRow.append(h('button', { class: 'wl-star-pill', title: `Switch to "${s.name}"`, onclick: () => { host.setActive(s.id); rerender(); } },
+      starsRow.append(h('button', { class: 'wl-star-pill' + (s.id === list.id ? ' active' : ''), title: `Switch to "${s.name}"`, onclick: () => { host.setActive(s.id); rerender(); } },
         h('span', { class: 'wl-star-ic', html: icon('starFill') }), h('span', {}, s.name)));
     }
   }
