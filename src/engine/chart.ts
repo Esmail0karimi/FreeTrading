@@ -910,6 +910,10 @@ export class Chart {
     return this.drawings.filter((d) => d.hidden);
   }
 
+  getDrawings(): Drawing[] {
+    return this.drawings;
+  }
+
   private paneAt(y: number): Pane | null {
     for (const p of this.panes) if (y >= p.top && y < p.top + p.h + 1) return p;
     return null;

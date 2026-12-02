@@ -112,7 +112,10 @@ export class App {
   constructor(private root: HTMLElement) {
     this.buildShell();
     this.chart = new Chart(this.el.chart);
-    this.chart.onChange = () => this.persistChart();
+    this.chart.onChange = () => {
+      this.persistChart();
+      if (this.rightTab === 'layers' && this.st.rightPanel) this.buildRightPanel();
+    };
     this.chart.onViewChange = () => {
       this.st.chartView = this.chart.getView();
       this.save();
@@ -334,7 +337,6 @@ export class App {
         { label: TOOL_NAMES[d.type], header: true },
         { label: 'Settings…', icon: icon('settings'), onClick: () => this.openDrawingSettings(d) },
         { label: 'Clone', icon: icon('copy'), onClick: () => this.chart.cloneDrawing(d) },
-        { label: 'Hide', icon: icon('eyeOff'), onClick: () => this.chart.setDrawingHidden(d, true) },
         { label: d.locked ? 'Unlock' : 'Lock', icon: icon('lockDraw'), onClick: () => this.chart.updateSelected({ locked: !d.locked }) },
         { label: 'Remove', danger: true, icon: icon('trash'), onClick: () => this.chart.deleteDrawing(d) },
         { separator: true },
@@ -389,20 +391,6 @@ export class App {
       { label: 'Auto scale', icon: icon('reset'), onClick: () => this.chart.autoScaleAll() },
       { label: 'Reset chart view', hint: 'Alt+R', icon: icon('reset'), onClick: () => this.chart.resetView() },
       { separator: true },
-      ...(() => {
-        const hidden = this.chart.getHidden();
-        return hidden.length
-          ? [{
-              label: `Show hidden drawings (${hidden.length})`,
-              icon: icon('eye'),
-              submenu: [
-                ...hidden.map((d) => ({ label: TOOL_NAMES[d.type], onClick: () => this.chart.setDrawingHidden(d, false) })),
-                { separator: true },
-                { label: 'Show all hidden', onClick: () => hidden.forEach((d) => this.chart.setDrawingHidden(d, false)) },
-              ],
-            } as MenuItem]
-          : [];
-      })(),
       { label: 'Copy link to chart', icon: icon('copy'), onClick: () => this.copyLink() },
       { label: 'Snapshot (PNG)', icon: icon('camera'), onClick: () => this.snapshot() },
       { label: 'Remove all drawings', danger: true, icon: icon('trash'), onClick: () => this.chart.clearDrawings() },
@@ -631,7 +619,6 @@ export class App {
     if (d.type === 'fib' || d.type === 'channel' || d.type === 'rect' || d.type === 'vrp') items.push(h('label', { class: 'fill-toggle' }, h('input', { type: 'checkbox', checked: d.fill !== false, onchange: (e: Event) => { this.chart.updateSelected({ fill: (e.currentTarget as HTMLInputElement).checked }); } }), h('span', {}, 'Fill')));
     if (d.type === 'hline' || d.type === 'hray') items.push(h('button', { class: 'hbtn', title: 'Create alert at this level', html: icon('bellPlus'), onclick: () => this.createAlert(d.pts[0].p) }));
     items.push(
-      h('button', { class: 'hbtn icon-only' + (d.hidden ? ' active' : ''), title: d.hidden ? 'Show' : 'Hide', html: icon(d.hidden ? 'eye' : 'eyeOff'), onclick: () => { this.chart.setDrawingHidden(d, !d.hidden); this.renderDrawingBar(this.chart.getSelected()); } }),
       h('button', { class: 'hbtn icon-only', title: 'Settings', html: icon('settings'), onclick: () => this.openDrawingSettings(d) }),
       h('button', { class: 'hbtn icon-only' + (d.locked ? ' active' : ''), title: d.locked ? 'Unlock' : 'Lock', html: icon('lockDraw'), onclick: () => { this.chart.updateSelected({ locked: !d.locked }); this.renderDrawingBar(this.chart.getSelected()); } }),
       h('button', { class: 'hbtn icon-only', title: 'Remove (Del)', html: icon('trash'), onclick: () => this.chart.deleteSelected() }),
@@ -641,12 +628,12 @@ export class App {
 
   /* ---------- right panel ---------- */
 
-  private rightTab: 'watchlist' | 'alerts' | 'info' = 'watchlist';
+  private rightTab: 'watchlist' | 'alerts' | 'info' | 'layers' = 'watchlist';
 
   private buildRightBar() {
     const rb = this.el.rightBar;
     rb.innerHTML = '';
-    const tabs: [typeof this.rightTab, string, string][] = [['watchlist', 'watchlist', 'Watchlist'], ['alerts', 'alert', 'Alerts'], ['info', 'info', 'Symbol details']];
+    const tabs: [typeof this.rightTab, string, string][] = [['watchlist', 'watchlist', 'Watchlist'], ['alerts', 'alert', 'Alerts'], ['layers', 'layers', 'Show / hide indicators & drawings'], ['info', 'info', 'Symbol details']];
     for (const [id, ic, title] of tabs) {
       rb.append(h('button', {
         class: 'rb-btn' + (this.st.rightPanel && this.rightTab === id ? ' active' : ''), title, html: icon(ic),
@@ -675,7 +662,52 @@ export class App {
     rp.style.width = this.st.panelWidth + 'px';
     if (this.rightTab === 'watchlist') this.wlBody = renderWatchlistPanel(rp, this.watchlistHost());
     else if (this.rightTab === 'alerts') this.buildAlertsPanel(rp);
+    else if (this.rightTab === 'layers') this.buildLayersPanel(rp);
     else this.buildInfoPanel(rp);
+  }
+
+  private buildLayersPanel(rp: HTMLElement) {
+    rp.append(h('div', { class: 'panel-head' }, h('span', { class: 'panel-title' }, 'Show / hide'),
+      h('div', { class: 'panel-actions' }, h('button', { class: 'icon-btn', title: 'Refresh list', html: icon('reset'), onclick: () => this.buildRightPanel() })),
+    ));
+    const list = h('div', { class: 'al-list' });
+    const inds = this.chart.getIndicators();
+    if (inds.length) {
+      list.append(h('div', { class: 'al-section' }, `Indicators · ${inds.length}`));
+      const nameOf = (i: (typeof inds)[number]) => indicatorDef(i.defId)?.name ?? i.defId;
+      const total = new Map<string, number>();
+      inds.forEach((i) => total.set(nameOf(i), (total.get(nameOf(i)) ?? 0) + 1));
+      const seen = new Map<string, number>();
+      for (const i of inds) {
+        const n = nameOf(i);
+        seen.set(n, (seen.get(n) ?? 0) + 1);
+        const label = (total.get(n) ?? 1) > 1 ? `${n} (${seen.get(n)})` : n;
+        list.append(this.layerRow(label, i.visible, icon('indicators'),
+          () => { this.chart.toggleIndicator(i.uid); },
+          () => { this.chart.removeIndicator(i.uid); }));
+      }
+    }
+    const drs = this.chart.getDrawings();
+    if (drs.length) {
+      list.append(h('div', { class: 'al-section' }, `Drawings · ${drs.length}`));
+      for (const d of drs) {
+        const name = d.type === 'text' ? `Text: ${d.text ?? ''}` : TOOL_NAMES[d.type];
+        list.append(this.layerRow(name, !d.hidden, icon(d.type),
+          () => { this.chart.setDrawingHidden(d, !!d.hidden); },
+          () => { this.chart.deleteDrawing(d); }));
+      }
+    }
+    if (!inds.length && !drs.length) list.append(h('div', { class: 'search-empty' }, 'Nothing to show yet. Add indicators from the header and draw on the chart with the tools on the left.'));
+    rp.append(list);
+  }
+
+  private layerRow(name: string, visible: boolean, ic: string, onToggle: () => void, onRemove: () => void) {
+    return h('div', { class: 'layer-row' + (visible ? '' : ' off') },
+      h('button', { class: 'icon-btn', title: visible ? 'Hide (click again to show)' : 'Show', html: icon(visible ? 'eye' : 'eyeOff'), onclick: () => onToggle() }),
+      h('span', { class: 'layer-ic', html: ic }),
+      h('span', { class: 'layer-name' }, name),
+      h('button', { class: 'wl-x', title: 'Remove', html: '&times;', onclick: () => onRemove() }),
+    );
   }
 
   private watchlistHost(): WatchlistHost {

@@ -22,6 +22,7 @@ export const ICONS: Record<string, string> = {
   measure: svg('<path d="M5 23 23 5M9 23l-4-4M13 19l-2-2M17 15l-2-2M21 11l-2-2M23 9l-4-4"/>'),
   vrp: svg('<path d="M4 6h9M4 11h14M4 16h7M4 21h11"/><path d="M21 6v15" stroke-dasharray="2 2"/>'),
   eye: svg('<path d="M3 14c2.5-5 6-7.5 11-7.5S22.5 9 25 14c-2.5 5-6 7.5-11 7.5S5.5 19 3 14z"/><circle cx="14" cy="14" r="3.5"/>'),
+  layers: svg('<path d="M14 3 26 9l-12 6L2 9z"/><path d="m5 13.5 9 4.5 9-4.5"/><path d="m5 18 9 4.5 9-4.5"/>'),
   eyeOff: svg('<path d="m6 6 16 16"/><path d="M9.5 6.8A12 12 0 0 1 14 6.5c5 0 8.5 2.5 11 7.5a17 17 0 0 1-3 3.7M7 8.4A16.6 16.6 0 0 0 3 14c2.5 5 6 7.5 11 7.5 1.7 0 3.3-.4 4.7-1"/>'),
   magnet: svg('<path d="M8 6v8a6 6 0 0 0 12 0V6"/><path d="M8 6h4v8a2 2 0 0 0 4 0V6h4"/><path d="M8 10h4M16 10h4"/>'),
   lockDraw: svg('<path d="M9 13V9a5 5 0 0 1 10 0v4"/><rect x="7" y="13" width="14" height="10" rx="2"/>'),
