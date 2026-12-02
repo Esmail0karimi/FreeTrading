@@ -106,6 +106,7 @@ export interface ChartState {
   style?: ChartStyle;
   drawingStyles?: Partial<Record<DrawingType, DrawingStyle>>;
   view?: { spacing: number; rightOffset: number };
+  allIndsHidden?: boolean;
 }
 
 export interface ContextInfo {
@@ -504,7 +505,12 @@ export class Chart {
       fillColor: def.fill?.color, fillOpacity: def.fill?.opacity, fillVisible: true,
     };
     this.indicators.push(inst);
-    if (!def.overlay) this.panes.push(this.makePane(inst.uid, 1));
+    if (!def.overlay) {
+      const pane = this.makePane(inst.uid, 1);
+      if (this.allIndsHidden) pane.stretch = 0;
+      this.panes.push(pane);
+    }
+    if (this.allIndsHidden) inst.visible = false;
     this.computeIndicator(inst);
     this.updateLegends();
     this.layoutPanes();
@@ -579,6 +585,7 @@ export class Chart {
       style: { ...this.style },
       drawingStyles: JSON.parse(JSON.stringify(this.drawingStyles)),
       view: this.getView(),
+      allIndsHidden: this.allIndsHidden,
     };
   }
 
@@ -588,6 +595,9 @@ export class Chart {
     this.style = { ...(s.style ?? {}) };
     this.drawingStyles = JSON.parse(JSON.stringify(s.drawingStyles ?? {}));
     this.savedStretches = null;
+    this.allIndsHidden = !!s.allIndsHidden;
+    this.indPaneStretches = null;
+    if (this.allIndsHidden) this.panes.slice(1).forEach((p) => (p.stretch = 0));
     if (s.view) this.setView(s.view);
     this.panes.slice(1).forEach((p) => p.legend.remove());
     this.panes = [this.panes[0]];
@@ -912,6 +922,56 @@ export class Chart {
 
   getDrawings(): Drawing[] {
     return this.drawings;
+  }
+
+  /* ---------- bulk show / hide (left toolbar) ---------- */
+
+  private allIndsHidden = false;
+  private indPaneStretches: Record<string, number> | null = null;
+
+  /** toggle hiding ALL indicators: plots AND their pane boxes disappear, only the chart remains */
+  setAllIndicatorsHidden(): boolean {
+    if (this.allIndsHidden) {
+      this.indicators.forEach((i) => (i.visible = true));
+      this.panes.slice(1).forEach((p) => {
+        const s = this.indPaneStretches?.[p.id];
+        if (s) p.stretch = s;
+      });
+      this.indPaneStretches = null;
+      this.allIndsHidden = false;
+    } else {
+      if (!this.indicators.length) return false;
+      this.indPaneStretches = {};
+      this.panes.slice(1).forEach((p) => (this.indPaneStretches![p.id] = p.stretch));
+      this.panes.slice(1).forEach((p) => (p.stretch = 0));
+      this.indicators.forEach((i) => (i.visible = false));
+      this.allIndsHidden = true;
+    }
+    this.updateLegends();
+    this.layoutPanes();
+    this.invalidate();
+    this.onChange?.();
+    return this.allIndsHidden;
+  }
+
+  isAllIndicatorsHidden(): boolean {
+    return this.allIndsHidden;
+  }
+
+  /** toggle hiding ALL drawings; they come back exactly where they were */
+  setAllDrawingsHidden(): boolean {
+    if (!this.drawings.length) return false;
+    const hide = this.drawings.some((d) => !d.hidden);
+    this.pushUndo();
+    this.drawings.forEach((d) => (d.hidden = hide));
+    if (hide && this.selected) this.select(null);
+    this.invalidate();
+    this.onChange?.();
+    return hide;
+  }
+
+  areAllDrawingsHidden(): boolean {
+    return this.drawings.length > 0 && this.drawings.every((d) => d.hidden);
   }
 
   private paneAt(y: number): Pane | null {

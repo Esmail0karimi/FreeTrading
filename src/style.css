@@ -856,42 +856,7 @@ body.dragging-fav * {
   font-size: 11px;
   color: var(--muted);
 }
-.layer-row {
-  display: grid;
-  grid-template-columns: 24px 22px 1fr 20px;
-  gap: 8px;
-  align-items: center;
-  padding: 6px 14px;
-  border-bottom: 1px solid var(--border);
-}
-.layer-row:hover {
-  background: var(--hover);
-}
-.layer-ic {
-  display: flex;
-  align-items: center;
-  color: var(--muted);
-}
-.layer-ic svg {
-  width: 15px;
-  height: 15px;
-}
-.layer-name {
-  font-size: 13px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.layer-row.off .layer-name,
-.layer-row.off .layer-ic {
-  opacity: 0.45;
-}
-.layer-row .wl-x {
-  opacity: 0;
-}
-.layer-row:hover .wl-x {
-  opacity: 1;
-}
+
 .al-main {
   min-width: 0;
 }

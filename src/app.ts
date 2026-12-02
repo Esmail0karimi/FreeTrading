@@ -105,6 +105,8 @@ export class App {
   private wlBody: HTMLElement | undefined;
   private favoriteToolsEl: HTMLElement | undefined;
   private favBar: HTMLElement | undefined;
+  private hideIndBtn: HTMLElement | undefined;
+  private hideDrawBtn: HTMLElement | undefined;
   private activeTool: ToolId = 'cursor';
 
   private el = {} as Record<string, HTMLElement>;
@@ -112,10 +114,7 @@ export class App {
   constructor(private root: HTMLElement) {
     this.buildShell();
     this.chart = new Chart(this.el.chart);
-    this.chart.onChange = () => {
-      this.persistChart();
-      if (this.rightTab === 'layers' && this.st.rightPanel) this.buildRightPanel();
-    };
+    this.chart.onChange = () => this.persistChart();
     this.chart.onViewChange = () => {
       this.st.chartView = this.chart.getView();
       this.save();
@@ -499,12 +498,34 @@ export class App {
       stay.classList.toggle('active', on);
       this.chart.setStayInDrawMode(on);
     });
+    this.hideIndBtn = h('button', { class: 'tool-btn', title: 'Hide all indicators', html: icon('indicatorsOff') });
+    this.hideIndBtn.addEventListener('click', () => { this.chart.setAllIndicatorsHidden(); this.syncHideButtons(); });
+    this.hideDrawBtn = h('button', { class: 'tool-btn', title: 'Hide all drawings', html: icon('drawingsOff') });
+    this.hideDrawBtn.addEventListener('click', () => { this.chart.setAllDrawingsHidden(); this.syncHideButtons(); });
     lt.append(magnet, stay, h('div', { class: 'tool-sep' }),
+      this.hideIndBtn, this.hideDrawBtn,
+      h('div', { class: 'tool-sep' }),
       h('button', { class: 'tool-btn', title: 'Zoom in', html: icon('zoomIn'), onclick: () => this.chart.zoom(1.25) }),
       h('button', { class: 'tool-btn', title: 'Zoom out', html: icon('zoomOut'), onclick: () => this.chart.zoom(0.8) }),
       h('div', { class: 'tool-sep' }),
       h('button', { class: 'tool-btn', title: 'Remove all drawings', html: icon('trash'), onclick: () => this.chart.clearDrawings() }));
     this.setActiveTool('cursor');
+  }
+
+  /** keep the bulk hide/show buttons in sync with chart state (after symbol switch etc.) */
+  private syncHideButtons() {
+    if (this.hideIndBtn && this.chart) {
+      const hid = this.chart.isAllIndicatorsHidden();
+      this.hideIndBtn.classList.toggle('active', hid);
+      this.hideIndBtn.innerHTML = icon(hid ? 'indicators' : 'indicatorsOff');
+      this.hideIndBtn.title = hid ? 'Show all indicators' : 'Hide all indicators';
+    }
+    if (this.hideDrawBtn && this.chart) {
+      const hid = this.chart.areAllDrawingsHidden();
+      this.hideDrawBtn.classList.toggle('active', hid);
+      this.hideDrawBtn.innerHTML = icon(hid ? 'drawings' : 'drawingsOff');
+      this.hideDrawBtn.title = hid ? 'Show all drawings' : 'Hide all drawings';
+    }
   }
 
   private renderFavoriteTools() {
@@ -628,12 +649,12 @@ export class App {
 
   /* ---------- right panel ---------- */
 
-  private rightTab: 'watchlist' | 'alerts' | 'info' | 'layers' = 'watchlist';
+  private rightTab: 'watchlist' | 'alerts' | 'info' = 'watchlist';
 
   private buildRightBar() {
     const rb = this.el.rightBar;
     rb.innerHTML = '';
-    const tabs: [typeof this.rightTab, string, string][] = [['watchlist', 'watchlist', 'Watchlist'], ['alerts', 'alert', 'Alerts'], ['layers', 'layers', 'Show / hide indicators & drawings'], ['info', 'info', 'Symbol details']];
+    const tabs: [typeof this.rightTab, string, string][] = [['watchlist', 'watchlist', 'Watchlist'], ['alerts', 'alert', 'Alerts'], ['info', 'info', 'Symbol details']];
     for (const [id, ic, title] of tabs) {
       rb.append(h('button', {
         class: 'rb-btn' + (this.st.rightPanel && this.rightTab === id ? ' active' : ''), title, html: icon(ic),
@@ -662,52 +683,7 @@ export class App {
     rp.style.width = this.st.panelWidth + 'px';
     if (this.rightTab === 'watchlist') this.wlBody = renderWatchlistPanel(rp, this.watchlistHost());
     else if (this.rightTab === 'alerts') this.buildAlertsPanel(rp);
-    else if (this.rightTab === 'layers') this.buildLayersPanel(rp);
     else this.buildInfoPanel(rp);
-  }
-
-  private buildLayersPanel(rp: HTMLElement) {
-    rp.append(h('div', { class: 'panel-head' }, h('span', { class: 'panel-title' }, 'Show / hide'),
-      h('div', { class: 'panel-actions' }, h('button', { class: 'icon-btn', title: 'Refresh list', html: icon('reset'), onclick: () => this.buildRightPanel() })),
-    ));
-    const list = h('div', { class: 'al-list' });
-    const inds = this.chart.getIndicators();
-    if (inds.length) {
-      list.append(h('div', { class: 'al-section' }, `Indicators · ${inds.length}`));
-      const nameOf = (i: (typeof inds)[number]) => indicatorDef(i.defId)?.name ?? i.defId;
-      const total = new Map<string, number>();
-      inds.forEach((i) => total.set(nameOf(i), (total.get(nameOf(i)) ?? 0) + 1));
-      const seen = new Map<string, number>();
-      for (const i of inds) {
-        const n = nameOf(i);
-        seen.set(n, (seen.get(n) ?? 0) + 1);
-        const label = (total.get(n) ?? 1) > 1 ? `${n} (${seen.get(n)})` : n;
-        list.append(this.layerRow(label, i.visible, icon('indicators'),
-          () => { this.chart.toggleIndicator(i.uid); },
-          () => { this.chart.removeIndicator(i.uid); }));
-      }
-    }
-    const drs = this.chart.getDrawings();
-    if (drs.length) {
-      list.append(h('div', { class: 'al-section' }, `Drawings · ${drs.length}`));
-      for (const d of drs) {
-        const name = d.type === 'text' ? `Text: ${d.text ?? ''}` : TOOL_NAMES[d.type];
-        list.append(this.layerRow(name, !d.hidden, icon(d.type),
-          () => { this.chart.setDrawingHidden(d, !!d.hidden); },
-          () => { this.chart.deleteDrawing(d); }));
-      }
-    }
-    if (!inds.length && !drs.length) list.append(h('div', { class: 'search-empty' }, 'Nothing to show yet. Add indicators from the header and draw on the chart with the tools on the left.'));
-    rp.append(list);
-  }
-
-  private layerRow(name: string, visible: boolean, ic: string, onToggle: () => void, onRemove: () => void) {
-    return h('div', { class: 'layer-row' + (visible ? '' : ' off') },
-      h('button', { class: 'icon-btn', title: visible ? 'Hide (click again to show)' : 'Show', html: icon(visible ? 'eye' : 'eyeOff'), onclick: () => onToggle() }),
-      h('span', { class: 'layer-ic', html: ic }),
-      h('span', { class: 'layer-name' }, name),
-      h('button', { class: 'wl-x', title: 'Remove', html: '&times;', onclick: () => onRemove() }),
-    );
   }
 
   private watchlistHost(): WatchlistHost {
@@ -899,6 +875,7 @@ export class App {
       this.checkAlerts(symbol, bar.close);
     });
     this.renderFeedBadge();
+    this.syncHideButtons();
     if (this.rightTab === 'info') this.buildRightPanel();
   }
 
