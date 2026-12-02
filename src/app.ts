@@ -11,7 +11,7 @@ import { COND_LABEL, openAlertDialog, type Alert, type AlertDefaults } from './u
 import { isSection, listItems, renderWatchlistPanel, SECTION, updateWatchRow, type Watchlist, type WatchlistHost } from './ui/watchlist';
 import { openSymbolSearch } from './ui/search';
 import { notify, playSound } from './ui/sound';
-import { onArcusAuthChanged, pushArcusLevels, readArcusLevels, firebaseSignOut, type User } from './ui/firebase';
+import { onArcusAuthChanged, pushArcusLevels, readArcusLevels, arcusSignOut, type User } from './ui/firebase';
 import { openArcusLoginModal } from './ui/arcusLogin';
 
 interface AppState {
@@ -1230,7 +1230,7 @@ export class App {
         h('button', { class: 'icon-btn', title: 'Alerts menu', html: '⋯', onclick: (e: MouseEvent) => openMenu(e.currentTarget as HTMLElement, [
           { header: true, label: this.arcusUser ? `Phone alerts on · ${this.arcusUser.email ?? 'Arcus'}` : 'Phone alerts (Arcus app)' },
           this.arcusUser
-            ? { label: 'Sign out of Arcus', icon: icon('live'), onClick: () => { firebaseSignOut(this.arcusUser!); this.arcusUser = null; toast('Signed out of Arcus'); if (this.rightTab === 'alerts') this.buildRightPanel(); } }
+            ? { label: 'Sign out of Arcus', icon: icon('live'), onClick: () => { arcusSignOut(); this.arcusUser = null; toast('Signed out of Arcus'); if (this.rightTab === 'alerts') this.buildRightPanel(); } }
             : { label: 'Sign in to enable phone alerts', icon: icon('live'), onClick: () => openArcusLoginModal(() => this.pushArcus()) },
           { separator: true },
           { label: 'Clear triggered alerts', onClick: () => { this.st.alerts = this.st.alerts.filter((a) => a.active); this.save(); this.syncAlertLines(); this.afterAlertsChange(); this.buildRightPanel(); } },

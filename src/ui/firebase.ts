@@ -26,7 +26,11 @@ const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 const db = getFirestore(app);
 
-export { auth, db, signOut as firebaseSignOut, type User };
+export { auth, db, type User };
+
+export function arcusSignOut(): Promise<void> {
+  return signOut(auth);
+}
 
 /** Map one FreeTrading alert to an Arcus "level" (the schema the Arcus engine reads). */
 export function toArcusLevel(a: Alert) {
