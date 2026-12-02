@@ -40,9 +40,20 @@ function headers(token?: string): Record<string, string> {
   return hd;
 }
 
+/** fetch with a hard timeout so a blocked/slow network can never hang the UI */
+async function fetchTimeout(url: string, init: RequestInit, ms = 20000): Promise<Response> {
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), ms);
+  try {
+    return await fetch(url, { ...init, signal: ctl.signal });
+  } finally {
+    clearTimeout(t);
+  }
+}
+
 export async function fetchServerState(): Promise<ServerState | null> {
   try {
-    const r = await fetch(api('/contents/alerts-server.json'), { headers: headers() });
+    const r = await fetchTimeout(api('/contents/alerts-server.json'), { headers: headers() });
     if (!r.ok) return null;
     const d = await r.json();
     return JSON.parse(b64ToUtf8(d.content)) as ServerState;
@@ -51,13 +62,20 @@ export async function fetchServerState(): Promise<ServerState | null> {
   }
 }
 
+export interface SyncResult {
+  ok: boolean;
+  error?: string;
+}
+
 /** push the local alert list to the repo (needs a saved PAT). */
-export async function syncServerAlerts(alerts: Alert[], topic?: string): Promise<boolean> {
+export async function syncServerAlerts(alerts: Alert[], topic?: string): Promise<SyncResult> {
   const token = serverToken();
-  if (!token) return false;
+  if (!token) return { ok: false, error: 'no token saved' };
   try {
-    const r = await fetch(api('/contents/alerts-server.json'), { headers: headers(token) });
-    if (!r.ok) return false;
+    const r = await fetchTimeout(api('/contents/alerts-server.json'), { headers: headers(token) });
+    if (r.status === 401) return { ok: false, error: '401 — token invalid' };
+    if (r.status === 403) return { ok: false, error: '403 — token lacks Contents: Read and write (or rate limit)' };
+    if (!r.ok) return { ok: false, error: 'GitHub API ' + r.status };
     const d = await r.json();
     const state = JSON.parse(b64ToUtf8(d.content)) as ServerState;
     if (topic) state.topic = topic;
@@ -65,7 +83,7 @@ export async function syncServerAlerts(alerts: Alert[], topic?: string): Promise
       id: a.id, symbol: a.symbol, price: a.price, cond: a.cond, active: a.active,
       once: a.once, message: a.message, triggeredAt: a.triggeredAt,
     }));
-    const w = await fetch(api('/contents/alerts-server.json'), {
+    const w = await fetchTimeout(api('/contents/alerts-server.json'), {
       method: 'PUT',
       headers: { ...headers(token), 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -74,9 +92,12 @@ export async function syncServerAlerts(alerts: Alert[], topic?: string): Promise
         sha: d.sha,
       }),
     });
-    return w.ok;
-  } catch {
-    return false;
+    if (w.status === 409) return { ok: false, error: '409 — file changed meanwhile, try again' };
+    if (!w.ok) return { ok: false, error: 'GitHub API ' + w.status };
+    return { ok: true };
+  } catch (e) {
+    const msg = e instanceof DOMException && e.name === 'AbortError' ? 'timeout — api.github.com unreachable (20s)' : e instanceof Error ? e.message : String(e);
+    return { ok: false, error: msg };
   }
 }
 
@@ -88,9 +109,12 @@ export function openServerAlertsModal(getAlerts: () => Alert[]) {
 
   const syncNow = h('button', { class: 'btn primary', onclick: async () => {
     syncNow.textContent = 'Syncing…';
-    const ok = await syncServerAlerts(getAlerts());
+    const res = await syncServerAlerts(getAlerts());
     syncNow.textContent = 'Sync now';
-    status.textContent = ok ? `Synced ${new Date().toLocaleTimeString()}` : 'Sync failed — check the token';
+    status.textContent = res.ok
+      ? `Synced ${new Date().toLocaleTimeString()}`
+      : `Sync failed — ${res.error ?? 'unknown error'}`;
+    if (!res.ok) console.error('server alert sync failed:', res.error);
   } }, 'Sync now');
 
   const saveToken = h('button', { class: 'btn', onclick: () => {
