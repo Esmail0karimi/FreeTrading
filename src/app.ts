@@ -11,7 +11,8 @@ import { COND_LABEL, openAlertDialog, type Alert, type AlertDefaults } from './u
 import { isSection, listItems, renderWatchlistPanel, SECTION, updateWatchRow, type Watchlist, type WatchlistHost } from './ui/watchlist';
 import { openSymbolSearch } from './ui/search';
 import { notify, playSound } from './ui/sound';
-import { fetchServerState, openServerAlertsModal, serverToken, syncServerAlerts, type ServerState } from './ui/serverAlerts';
+import { onArcusAuthChanged, pushArcusLevels, readArcusLevels, firebaseSignOut, type User } from './ui/firebase';
+import { openArcusLoginModal } from './ui/arcusLogin';
 
 interface AppState {
   symbol: string;
@@ -109,6 +110,12 @@ export class App {
   private hideIndBtn: HTMLElement | undefined;
   private hideDrawBtn: HTMLElement | undefined;
   private activeTool: ToolId = 'cursor';
+  private arcusUser: User | null = null;
+  private arcusPushTimer: number | null = null;
+  private lastArcusPushAt = 0;
+  private inPageShown = new Set<string>();
+  private pushedBefore = new Set<string>();
+  private lastPushedKey = '';
 
   private el = {} as Record<string, HTMLElement>;
 
@@ -158,8 +165,12 @@ export class App {
     this.refreshTickers();
     this.subscribeWatchlist();
     setInterval(() => this.refreshTickers(), 60_000);
-    this.refreshServerAlerts();
-    setInterval(() => this.refreshServerAlerts(), 300_000);
+    onArcusAuthChanged(async (user) => {
+      this.arcusUser = user;
+      if (user) await this.arcusReconcile(true);
+      if (this.rightTab === 'alerts' && this.st.rightPanel) this.buildRightPanel();
+    });
+    setInterval(() => { if (this.arcusUser) void this.arcusReconcile(); }, 45_000);
   }
 
   /* ================================================================ shell */
@@ -1128,6 +1139,7 @@ export class App {
       onSave: (a, defs) => {
         const i = this.st.alerts.findIndex((x) => x.id === a.id);
         if (i >= 0) this.st.alerts[i] = a;
+        this.inPageShown.delete(a.id);
         this.st.alertDefaults = defs;
         this.save();
         this.syncAlertLines();
@@ -1152,39 +1164,62 @@ export class App {
     this.chart.setAlerts(lines);
   }
 
-  /* ---------- server-side alerts (24/7 checks via GitHub, phone via ntfy) ---------- */
+  /* ---------- phone alerts via the Arcus app (Firebase, 24/7) ---------- */
 
-  private refreshServerAlerts() {
-    fetchServerState().then((st) => {
-      if (st) this.mergeServerAlerts(st);
-    });
+  /** Debounced entry point: reconcile + push the active alerts to the Arcus cloud. */
+  private pushArcus() {
+    const uid = this.arcusUser?.uid;
+    if (!uid) return;
+    if (this.arcusPushTimer !== null) clearTimeout(this.arcusPushTimer);
+    this.arcusPushTimer = window.setTimeout(() => {
+      this.arcusPushTimer = null;
+      void this.arcusReconcile();
+    }, 500);
   }
 
-  private mergeServerAlerts(st: ServerState) {
-    let changed = false;
-    for (const s of st.alerts ?? []) {
-      const local = this.st.alerts.find((a) => a.id === s.id);
-      if (!local) continue;
-      if (s.triggeredAt && (!local.triggeredAt || s.triggeredAt > local.triggeredAt)) {
-        local.triggeredAt = s.triggeredAt;
-        changed = true;
+  /**
+   * Keep cloud `levels` in sync with our active alerts, without re-arming consumed ones.
+   * The Arcus engine removes a level the moment it fires it to the phone, so any alert we
+   * previously pushed (or already showed in-page) that has vanished from the cloud has been
+   * delivered — mark it triggered and stop pushing it.
+   */
+  private async arcusReconcile(force = false) {
+    const uid = this.arcusUser?.uid;
+    if (!uid) return;
+    if (!force && this.arcusPushTimer !== null) return;
+    try {
+      const inCloud = await readArcusLevels(uid);
+      let consumed = false;
+      for (const a of this.st.alerts) {
+        if (!a.active) continue;
+        if (!this.pushedBefore.has(a.id) && !this.inPageShown.has(a.id)) continue; // fresh, never pushed
+        if (inCloud.has(a.id)) continue;
+        a.active = false;
+        a.triggeredAt = a.triggeredAt ?? Date.now();
+        consumed = true;
       }
-      if (!s.active && local.active) {
-        local.active = false;
-        changed = true;
+      if (consumed) {
+        this.save();
+        this.syncAlertLines();
+        if (this.rightTab === 'alerts' && this.st.rightPanel) this.buildRightPanel();
       }
-    }
-    if (changed) {
-      this.save();
-      this.syncAlertLines();
-      if (this.rightTab === 'alerts' && this.st.rightPanel) this.buildRightPanel();
+      const active = this.st.alerts.filter((a) => a.active);
+      const key = JSON.stringify(active.map((a) => a.id + ':' + a.price + ':' + a.cond).sort());
+      if (key !== this.lastPushedKey || force) {
+        await pushArcusLevels(uid, this.st.alerts);
+        this.lastPushedKey = key;
+        for (const a of active) this.pushedBefore.add(a.id);
+      }
+      this.lastArcusPushAt = Date.now();
+    } catch (e) {
+      console.warn('arcus reconcile failed', e);
     }
   }
 
-  /** push the current alert list to the repo so the cron job can evaluate it */
+  /** push the current alert list to the Arcus cloud so the 24/7 engine can evaluate it */
   private afterAlertsChange() {
-    if (!serverToken()) return;
-    void syncServerAlerts(this.st.alerts);
+    if (!this.arcusUser) return;
+    this.pushArcus();
   }
 
   private buildAlertsPanel(rp: HTMLElement) {
@@ -1193,15 +1228,18 @@ export class App {
       h('div', { class: 'panel-actions' },
         h('button', { class: 'icon-btn', title: 'Create alert', html: icon('plus'), onclick: () => this.createAlert() }),
         h('button', { class: 'icon-btn', title: 'Alerts menu', html: '⋯', onclick: (e: MouseEvent) => openMenu(e.currentTarget as HTMLElement, [
-          { label: 'Server alerts (phone) 24/7…', icon: icon('live'), onClick: () => openServerAlertsModal(() => this.st.alerts) },
+          { header: true, label: this.arcusUser ? `Phone alerts on · ${this.arcusUser.email ?? 'Arcus'}` : 'Phone alerts (Arcus app)' },
+          this.arcusUser
+            ? { label: 'Sign out of Arcus', icon: icon('live'), onClick: () => { firebaseSignOut(this.arcusUser!); this.arcusUser = null; toast('Signed out of Arcus'); if (this.rightTab === 'alerts') this.buildRightPanel(); } }
+            : { label: 'Sign in to enable phone alerts', icon: icon('live'), onClick: () => openArcusLoginModal(() => this.pushArcus()) },
           { separator: true },
           { label: 'Clear triggered alerts', onClick: () => { this.st.alerts = this.st.alerts.filter((a) => a.active); this.save(); this.syncAlertLines(); this.afterAlertsChange(); this.buildRightPanel(); } },
           { label: 'Delete all alerts', danger: true, onClick: () => { if (!confirm('Delete all alerts?')) return; this.st.alerts = []; this.save(); this.syncAlertLines(); this.afterAlertsChange(); this.buildRightPanel(); } },
         ]) }),
       ),
     ));
-    const active = this.st.alerts.filter((a) => a.active);
-    const triggered = this.st.alerts.filter((a) => !a.active);
+    const active = this.st.alerts.filter((a) => a.active && !a.triggeredAt);
+    const triggered = this.st.alerts.filter((a) => a.triggeredAt || !a.active);
     const list = h('div', { class: 'al-list' });
     if (!active.length && !triggered.length) {
       list.append(h('div', { class: 'search-empty' }, 'No alerts yet. Hover the chart near the price axis and click + , or press Alt+A.'));
@@ -1219,14 +1257,14 @@ export class App {
 
   private alertRow(a: Alert) {
     const { base, quote, ex } = pairLabel(a.symbol);
-    return h('div', { class: 'al-row' + (a.active ? '' : ' triggered'), onclick: () => a.symbol !== this.st.symbol && this.setSymbol(a.symbol) },
+    return h('div', { class: 'al-row' + (a.triggeredAt ? ' triggered' : ''), onclick: () => a.symbol !== this.st.symbol && this.setSymbol(a.symbol) },
       h('div', { class: 'al-main' },
         h('div', { class: 'al-sym' }, exBadge(ex), h('b', {}, `${base}/${quote}`)),
         h('div', { class: 'al-desc' }, `${COND_LABEL[a.cond]} ${fmtPrice(a.price)}${a.message ? ' · ' + a.message : ''}`),
-        !a.active && a.triggeredAt ? h('div', { class: 'al-time' }, `Triggered ${new Date(a.triggeredAt).toLocaleString()}`) : undefined,
+        a.triggeredAt ? h('div', { class: 'al-time' }, `Triggered ${new Date(a.triggeredAt).toLocaleString()}`) : undefined,
       ),
-      h('span', { class: 'al-state' }, a.active ? 'Active' : 'Triggered'),
-      h('button', { class: 'icon-btn', title: a.active ? 'Edit' : 'Edit & re-arm', html: icon('edit'), onclick: (e: MouseEvent) => { e.stopPropagation(); this.editAlert(a); } }),
+      h('span', { class: 'al-state' }, a.triggeredAt ? 'Triggered' : 'Active'),
+      h('button', { class: 'icon-btn', title: a.triggeredAt ? 'Edit & re-arm' : 'Edit', html: icon('edit'), onclick: (e: MouseEvent) => { e.stopPropagation(); this.editAlert(a); } }),
       h('button', { class: 'wl-x', title: 'Delete', html: '&times;', onclick: (e: MouseEvent) => { e.stopPropagation(); this.deleteAlert(a.id); } }),
     );
   }
@@ -1242,8 +1280,17 @@ export class App {
       const crossedDown = prev > a.price && price <= a.price;
       const hit = a.cond === 'above' ? crossedUp : a.cond === 'below' ? crossedDown : crossedUp || crossedDown;
       if (!hit) continue;
-      if (a.once) a.active = false;
       a.triggeredAt = Date.now();
+      if (a.once) {
+        if (this.arcusUser) {
+          // signed in: keep it armed in the cloud so the Arcus phone still gets it; just
+          // avoid popping it up again in this browser session.
+          if (this.inPageShown.has(a.id)) continue;
+          this.inPageShown.add(a.id);
+        } else {
+          a.active = false; // no phone sync: consume locally
+        }
+      }
       changed = true;
       const { base, quote } = pairLabel(symbol);
       const text = (a.message || `${base}/${quote} ${COND_LABEL[a.cond].toLowerCase()} {price}`).replace('{price}', fmtPrice(a.price));

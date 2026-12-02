@@ -1,0 +1,77 @@
+// Firebase access for the shared "arcus-alert" project (same backend the Arcus
+// Alert Android app uses). FreeTrading signs in with the user's Arcus account so
+// its alerts can be delivered to their phone through the Arcus app.
+import { initializeApp } from 'firebase/app';
+import {
+  getAuth,
+  onAuthStateChanged,
+  signInWithEmailAndPassword,
+  createUserWithEmailAndPassword,
+  signOut,
+  type User,
+} from 'firebase/auth';
+import { getFirestore, doc, getDoc, setDoc, serverTimestamp } from 'firebase/firestore';
+import type { Alert } from './alerts';
+
+const firebaseConfig = {
+  apiKey: 'AIzaSyA4eRekhLCoY-MtBtapmVJcln5s987Ssro',
+  authDomain: 'arcus-alert.firebaseapp.com',
+  projectId: 'arcus-alert',
+  storageBucket: 'arcus-alert.firebasestorage.app',
+  messagingSenderId: '248498715281',
+  appId: '1:248498715281:web:45fcd1ff7c3c1b827fdd30',
+};
+
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getFirestore(app);
+
+export { auth, db, signOut as firebaseSignOut, type User };
+
+/** Map one FreeTrading alert to an Arcus "level" (the schema the Arcus engine reads). */
+export function toArcusLevel(a: Alert) {
+  return {
+    id: a.id,
+    symbol: a.symbol, // "BINANCE:BTCUSDT" / "OKX:BTC-USDT" — the Arcus engine parses EX:SYM
+    price: a.price,
+    mode: 'CROSS',
+    dir: a.cond, // 'above' | 'below' | 'cross' — used for directional crossing
+    nearPct: 0.1,
+    enabled: a.active,
+    once: a.once,
+    message: a.message || undefined,
+    source: 'freetrading',
+  };
+}
+
+export function arcusStateRef(uid: string) {
+  return doc(db, 'users', uid, 'appData', 'state');
+}
+
+/** Overwrite the cloud `levels` with the currently-active alerts. */
+export async function pushArcusLevels(uid: string, alerts: Alert[]): Promise<void> {
+  const levels = alerts.filter((a) => a.active).map(toArcusLevel);
+  await setDoc(arcusStateRef(uid), { levels, schemaVersion: 1, updatedAt: serverTimestamp() }, { merge: true });
+}
+
+/** Read the cloud `levels` (what the Arcus engine currently has). */
+export async function readArcusLevels(uid: string): Promise<Set<string>> {
+  const snap = await getDoc(arcusStateRef(uid));
+  const data = snap.exists() ? snap.data() : null;
+  const levels = (data?.levels as unknown[]) ?? [];
+  return new Set(levels.map((l: any) => String(l?.id ?? '')).filter(Boolean));
+}
+
+export function onArcusAuthChanged(cb: (user: User | null) => void) {
+  return onAuthStateChanged(auth, cb);
+}
+
+export function arcusSignIn(email: string, password: string) {
+  return signInWithEmailAndPassword(auth, email.trim(), password);
+}
+export function arcusSignUp(email: string, password: string) {
+  return createUserWithEmailAndPassword(auth, email.trim(), password);
+}
+export function arcusUser(): User | null {
+  return auth.currentUser;
+}
