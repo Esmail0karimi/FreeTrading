@@ -174,9 +174,10 @@
       "symbol": "OKX:XMU-USDT",
       "price": 728.7635787127838,
       "cond": "above",
-      "active": true,
+      "active": false,
       "once": true,
-      "message": ""
+      "message": "",
+      "triggeredAt": 1796221845567
     },
     {
       "id": "fr1jkkn4",
