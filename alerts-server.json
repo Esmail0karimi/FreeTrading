@@ -326,9 +326,10 @@
       "symbol": "BINANCE:BTCUSDT",
       "price": 59676.52871,
       "cond": "below",
-      "active": true,
+      "active": false,
       "once": true,
-      "message": ""
+      "message": "",
+      "triggeredAt": 1796220474603
     },
     {
       "id": "f0ywlr3y",
@@ -345,9 +346,10 @@
       "symbol": "BINANCE:BTCUSDT",
       "price": 59591.86098,
       "cond": "below",
-      "active": true,
+      "active": false,
       "once": true,
-      "message": ""
+      "message": "",
+      "triggeredAt": 1796220474612
     }
   ],
   "lastPrices": {
