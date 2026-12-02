@@ -337,6 +337,15 @@
       "active": true,
       "once": true,
       "message": ""
+    },
+    {
+      "id": "rp5tvwsy",
+      "symbol": "BINANCE:BTCUSDT",
+      "price": 59591.86098,
+      "cond": "below",
+      "active": true,
+      "once": true,
+      "message": ""
     }
   ],
   "lastPrices": {}
