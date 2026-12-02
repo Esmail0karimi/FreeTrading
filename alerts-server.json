@@ -33,9 +33,10 @@
       "symbol": "BINANCE:ETHUSDT",
       "price": 1747.1516613914275,
       "cond": "above",
-      "active": true,
+      "active": false,
       "once": true,
-      "message": ""
+      "message": "",
+      "triggeredAt": 1796220775589
     },
     {
       "id": "meyxvcm0",
@@ -191,18 +192,20 @@
       "symbol": "BINANCE:BNBUSDT",
       "price": 567.424319,
       "cond": "above",
-      "active": true,
+      "active": false,
       "once": true,
-      "message": ""
+      "message": "",
+      "triggeredAt": 1796220775558
     },
     {
       "id": "quth3a98",
       "symbol": "BINANCE:SOLUSDT",
       "price": 76.16118954071872,
       "cond": "above",
-      "active": true,
+      "active": false,
       "once": true,
-      "message": ""
+      "message": "",
+      "triggeredAt": 1796220775622
     },
     {
       "id": "qo6kdkzb",
