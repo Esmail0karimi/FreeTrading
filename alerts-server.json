@@ -319,6 +319,15 @@
       "active": true,
       "once": true,
       "message": ""
+    },
+    {
+      "id": "cawcc8f6",
+      "symbol": "BINANCE:BTCUSDT",
+      "price": 59676.52871,
+      "cond": "below",
+      "active": true,
+      "once": true,
+      "message": ""
     }
   ],
   "lastPrices": {}
