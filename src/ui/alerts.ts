@@ -154,7 +154,7 @@ export function openAlertDialog(opts: {
     row('Volume', vol),
     row('Repeat sound', repeat),
     h('label', { class: 'form-row check' }, asDefault, h('span', {}, 'Use these notification settings as default')),
-    h('div', { class: 'ind-hint' }, 'Alerts are evaluated in this browser while the page is open.'),
+    h('div', { class: 'ind-hint' }, 'In-browser alerts evaluate while this page is open. For 24/7 checks and phone push (even with the browser closed), enable "Server alerts (phone)" in the Alerts menu (⋯).'),
   );
 
   const save = () => {

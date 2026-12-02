@@ -1,0 +1,27 @@
+name: Server Alerts
+
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch: {}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Check alerts
+        run: node .github/alerts-check.cjs
+      - name: Commit state
+        if: always()
+        run: |
+          if git diff --quiet -- alerts-server.json; then
+            echo "no changes"
+            exit 0
+          fi
+          git add alerts-server.json
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -m "alert check $(date -u +%FT%TZ)"
+          git push

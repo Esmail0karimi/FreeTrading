@@ -11,6 +11,7 @@ import { COND_LABEL, openAlertDialog, type Alert, type AlertDefaults } from './u
 import { isSection, listItems, renderWatchlistPanel, SECTION, updateWatchRow, type Watchlist, type WatchlistHost } from './ui/watchlist';
 import { openSymbolSearch } from './ui/search';
 import { notify, playSound } from './ui/sound';
+import { fetchServerState, openServerAlertsModal, serverToken, syncServerAlerts, type ServerState } from './ui/serverAlerts';
 
 interface AppState {
   symbol: string;
@@ -134,6 +135,7 @@ export class App {
       a.triggeredAt = undefined;
       this.save();
       this.syncAlertLines();
+      this.afterAlertsChange();
       if (this.rightTab === 'alerts') this.buildRightPanel();
     };
     this.chart.onContext = (info) => this.openChartContext(info);
@@ -156,6 +158,8 @@ export class App {
     this.refreshTickers();
     this.subscribeWatchlist();
     setInterval(() => this.refreshTickers(), 60_000);
+    this.refreshServerAlerts();
+    setInterval(() => this.refreshServerAlerts(), 300_000);
   }
 
   /* ================================================================ shell */
@@ -347,7 +351,7 @@ export class App {
         items.push(
           { label: `Alert @ ${fmtPrice(al.price)}`, header: true },
           { label: 'Edit alert…', icon: icon('edit'), onClick: () => this.editAlert(al) },
-          { label: al.active ? 'Pause alert' : 'Resume alert', onClick: () => { al.active = !al.active; this.save(); this.syncAlertLines(); } },
+          { label: al.active ? 'Pause alert' : 'Resume alert', onClick: () => { al.active = !al.active; this.save(); this.syncAlertLines(); this.afterAlertsChange(); } },
           { label: 'Delete alert', danger: true, icon: icon('trash'), onClick: () => this.deleteAlert(al.id) },
           { separator: true },
         );
@@ -1097,6 +1101,7 @@ export class App {
         this.st.alertDefaults = defs;
         this.save();
         this.syncAlertLines();
+        this.afterAlertsChange();
         if (this.rightTab === 'alerts' && this.st.rightPanel) this.buildRightPanel();
         toast('Alert created');
       },
@@ -1118,6 +1123,7 @@ export class App {
         this.st.alertDefaults = defs;
         this.save();
         this.syncAlertLines();
+        this.afterAlertsChange();
         if (this.rightTab === 'alerts' && this.st.rightPanel) this.buildRightPanel();
       },
     });
@@ -1127,6 +1133,7 @@ export class App {
     this.st.alerts = this.st.alerts.filter((a) => a.id !== id);
     this.save();
     this.syncAlertLines();
+    this.afterAlertsChange();
     if (this.rightTab === 'alerts' && this.st.rightPanel) this.buildRightPanel();
   }
 
@@ -1137,14 +1144,51 @@ export class App {
     this.chart.setAlerts(lines);
   }
 
+  /* ---------- server-side alerts (24/7 checks via GitHub, phone via ntfy) ---------- */
+
+  private refreshServerAlerts() {
+    fetchServerState().then((st) => {
+      if (st) this.mergeServerAlerts(st);
+    });
+  }
+
+  private mergeServerAlerts(st: ServerState) {
+    let changed = false;
+    for (const s of st.alerts ?? []) {
+      const local = this.st.alerts.find((a) => a.id === s.id);
+      if (!local) continue;
+      if (s.triggeredAt && (!local.triggeredAt || s.triggeredAt > local.triggeredAt)) {
+        local.triggeredAt = s.triggeredAt;
+        changed = true;
+      }
+      if (!s.active && local.active) {
+        local.active = false;
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.save();
+      this.syncAlertLines();
+      if (this.rightTab === 'alerts' && this.st.rightPanel) this.buildRightPanel();
+    }
+  }
+
+  /** push the current alert list to the repo so the cron job can evaluate it */
+  private afterAlertsChange() {
+    if (!serverToken()) return;
+    void syncServerAlerts(this.st.alerts);
+  }
+
   private buildAlertsPanel(rp: HTMLElement) {
     rp.append(h('div', { class: 'panel-head' },
       h('span', { class: 'panel-title' }, 'Alerts'),
       h('div', { class: 'panel-actions' },
         h('button', { class: 'icon-btn', title: 'Create alert', html: icon('plus'), onclick: () => this.createAlert() }),
         h('button', { class: 'icon-btn', title: 'Alerts menu', html: '⋯', onclick: (e: MouseEvent) => openMenu(e.currentTarget as HTMLElement, [
-          { label: 'Clear triggered alerts', onClick: () => { this.st.alerts = this.st.alerts.filter((a) => a.active); this.save(); this.syncAlertLines(); this.buildRightPanel(); } },
-          { label: 'Delete all alerts', danger: true, onClick: () => { if (!confirm('Delete all alerts?')) return; this.st.alerts = []; this.save(); this.syncAlertLines(); this.buildRightPanel(); } },
+          { label: 'Server alerts (phone) 24/7…', icon: icon('live'), onClick: () => openServerAlertsModal(() => this.st.alerts) },
+          { separator: true },
+          { label: 'Clear triggered alerts', onClick: () => { this.st.alerts = this.st.alerts.filter((a) => a.active); this.save(); this.syncAlertLines(); this.afterAlertsChange(); this.buildRightPanel(); } },
+          { label: 'Delete all alerts', danger: true, onClick: () => { if (!confirm('Delete all alerts?')) return; this.st.alerts = []; this.save(); this.syncAlertLines(); this.afterAlertsChange(); this.buildRightPanel(); } },
         ]) }),
       ),
     ));
@@ -1202,6 +1246,7 @@ export class App {
     if (changed) {
       this.save();
       this.syncAlertLines();
+      this.afterAlertsChange();
       if (this.rightTab === 'alerts' && this.st.rightPanel) this.buildRightPanel();
     }
   }
