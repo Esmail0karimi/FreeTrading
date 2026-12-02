@@ -107,6 +107,8 @@ export interface ChartState {
   drawingStyles?: Partial<Record<DrawingType, DrawingStyle>>;
   view?: { spacing: number; rightOffset: number };
   allIndsHidden?: boolean;
+  logScale?: boolean;
+  showVolume?: boolean;
 }
 
 export interface ContextInfo {
@@ -369,18 +371,22 @@ export class Chart {
   }
 
   setVolumeVisible(v: boolean) {
+    if (this.showVolume === v) return;
     this.showVolume = v;
     this.updateLegends();
     this.invalidate();
+    this.onChange?.();
   }
   isVolumeVisible() {
     return this.showVolume;
   }
 
   setLogScale(v: boolean) {
+    if (this.logScale === v) return;
     this.logScale = v;
     this.panes[0].autoScale = true;
     this.invalidate();
+    this.onChange?.();
   }
   isLogScale() {
     return this.logScale;
@@ -586,6 +592,8 @@ export class Chart {
       drawingStyles: JSON.parse(JSON.stringify(this.drawingStyles)),
       view: this.getView(),
       allIndsHidden: this.allIndsHidden,
+      logScale: this.logScale,
+      showVolume: this.showVolume,
     };
   }
 
@@ -596,6 +604,8 @@ export class Chart {
     this.drawingStyles = JSON.parse(JSON.stringify(s.drawingStyles ?? {}));
     this.savedStretches = null;
     this.allIndsHidden = !!s.allIndsHidden;
+    this.logScale = !!s.logScale;
+    this.showVolume = s.showVolume ?? true;
     this.indPaneStretches = null;
     if (this.allIndsHidden) this.panes.slice(1).forEach((p) => (p.stretch = 0));
     if (s.view) this.setView(s.view);

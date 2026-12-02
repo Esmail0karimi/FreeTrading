@@ -859,12 +859,20 @@ export class App {
       return;
     }
     if (restoreState) {
-      const saved = this.st.charts[symbol] ?? this.st.charts['*'];
+      // indicators, style and canvas settings are GLOBAL (shared by every symbol);
+      // drawings (price annotations) are per-symbol.
+      const per = this.st.charts[symbol];
+      const glob = this.st.charts['*'];
       this.chart.setState({
-        ...(saved ?? { drawings: [], indicators: [] }),
-        drawingStyles: this.st.charts['*']?.drawingStyles ?? saved?.drawingStyles,
+        drawings: per?.drawings ?? [],
+        indicators: glob?.indicators ?? per?.indicators ?? [],
+        style: glob?.style ?? per?.style,
+        drawingStyles: glob?.drawingStyles ?? per?.drawingStyles,
+        allIndsHidden: glob?.allIndsHidden ?? per?.allIndsHidden,
+        logScale: glob?.logScale ?? per?.logScale,
+        showVolume: glob?.showVolume ?? per?.showVolume,
       });
-      if (!saved) this.chart.addIndicator('ema', { length: 50 }, false);
+      if (!glob && !per) this.chart.addIndicator('ema', { length: 50 }, false);
     }
     const { base, quote, ex } = pairLabel(symbol);
     this.chart.setWatermark(`${base}${quote}, ${intervalLabel(interval)}`, `${base} / ${quote} · ${intervalLabel(interval)} · ${this.feed.mode === 'live' ? this.feed.exchange(ex).name : 'Demo'}`);
@@ -944,7 +952,7 @@ export class App {
       if (this.chart) {
         const state = this.chart.getState();
         this.st.charts[this.st.symbol] = state;
-        this.st.charts['*'] = { drawings: [], indicators: state.indicators, style: state.style, drawingStyles: state.drawingStyles };
+        this.st.charts['*'] = { drawings: [], indicators: state.indicators, style: state.style, drawingStyles: state.drawingStyles, allIndsHidden: state.allIndsHidden, logScale: state.logScale, showVolume: state.showVolume };
       }
       localStorage.setItem(STORE_KEY, JSON.stringify(this.st));
     } catch (e) {
@@ -955,7 +963,7 @@ export class App {
   private persistChart() {
     const s = this.chart.getState();
     this.st.charts[this.st.symbol] = s;
-    this.st.charts['*'] = { drawings: [], indicators: s.indicators, style: s.style, drawingStyles: s.drawingStyles };
+    this.st.charts['*'] = { drawings: [], indicators: s.indicators, style: s.style, drawingStyles: s.drawingStyles, allIndsHidden: s.allIndsHidden, logScale: s.logScale, showVolume: s.showVolume };
     this.save();
   }
 
