@@ -56,6 +56,9 @@ export function arcusStateRef(uid: string) {
 /** Overwrite the cloud `levels` with the currently-active alerts. */
 export async function pushArcusLevels(uid: string, alerts: Alert[]): Promise<void> {
   const levels = alerts.filter((a) => a.active).map(toArcusLevel);
+  // Ensure the parent doc users/{uid} has a top-level field so it shows up in
+  // collection("users") queries (both the app's sync and the checker enumerate users this way).
+  await setDoc(doc(db, 'users', uid), { syncedAt: serverTimestamp() }, { merge: true });
   await setDoc(arcusStateRef(uid), { levels, schemaVersion: 1, updatedAt: serverTimestamp() }, { merge: true });
 }
 
