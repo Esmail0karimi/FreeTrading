@@ -116,6 +116,10 @@ const FIRE_TTL = 30 * 86400000; // keep "once" memory for 30 days, then prune
     const myLevels = levels.filter(l => l && l.enabled !== false && String(l.symbol || "").toUpperCase().includes(":"));
     if (!myLevels.length) continue;
 
+    const deviceSnap = await userDoc.ref.collection("devices").get();
+    const tokens = deviceSnap.docs.map(d => String(d.data().token || d.id)).filter(Boolean);
+    console.log("user " + userDoc.id + " cryptoLevels=" + myLevels.length + " devices=" + tokens.length);
+
     const cronRef = userDoc.ref.collection("appData").doc("ftCron");
     const newFired = await db.runTransaction(async tx => {
       const snap = await tx.get(cronRef);
@@ -162,8 +166,6 @@ const FIRE_TTL = 30 * 86400000; // keep "once" memory for 30 days, then prune
 
     if (!newFired.length) continue;
 
-    const deviceSnap = await userDoc.ref.collection("devices").get();
-    const tokens = deviceSnap.docs.map(d => String(d.data().token || d.id)).filter(Boolean);
     if (!tokens.length) { console.log("user " + userDoc.id + " fired but has no devices"); continue; }
 
     for (const alert of newFired) {
