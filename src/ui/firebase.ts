@@ -34,7 +34,7 @@ export function arcusSignOut(): Promise<void> {
 
 /** Map one FreeTrading alert to an Arcus "level" (the schema the Arcus engine reads). */
 export function toArcusLevel(a: Alert) {
-  return {
+  const level = {
     id: a.id,
     symbol: a.symbol, // "BINANCE:BTCUSDT" / "OKX:BTC-USDT" — the Arcus engine parses EX:SYM
     price: a.price,
@@ -43,9 +43,11 @@ export function toArcusLevel(a: Alert) {
     nearPct: 0.1,
     enabled: a.active,
     once: a.once,
-    message: a.message || undefined,
     source: 'freetrading',
   };
+  // Firestore rejects `undefined`; only include a message when the user set one.
+  if (a.message) level.message = a.message;
+  return level;
 }
 
 export function arcusStateRef(uid: string) {
