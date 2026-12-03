@@ -26,7 +26,8 @@ let sa;
 try { sa = JSON.parse(svc); }
 catch (e) { console.error("Invalid FIREBASE_SERVICE_ACCOUNT_JSON:", e.message); process.exit(1); }
 
-initializeApp({ credential: cert(sa) });
+const cred = cert(sa);
+initializeApp({ credential: cred });
 const db = getFirestore();
 const messaging = getMessaging();
 
@@ -75,6 +76,19 @@ const FIRE_TTL = 30 * 86400000; // keep "once" memory for 30 days, then prune
 /* ---------------- main ---------------- */
 (async () => {
   const users = await db.collection("users").get();
+
+  if (users.size === 0) {
+    const projectId = sa.project_id || "?";
+    console.log("DEBUG users=0 project_id=" + projectId);
+    try {
+      const tok = await cred.getAccessToken();
+      const r = await fetch("https://firestore.googleapis.com/v1/projects/" + encodeURIComponent(projectId) + "/databases/(default)/documents", {
+        headers: { Authorization: "Bearer " + tok.accessToken },
+      });
+      const j = await r.json();
+      console.log("DEBUG top-level collections=[" + (j.collectionIds || []).join(", ") + "]");
+    } catch (e) { console.log("DEBUG list collections failed: " + e.message); }
+  }
 
   // 1) Collect every active FreeTrading crypto symbol (EX:SYM) across all users, fetch once.
   const cryptoSyms = new Set();
