@@ -118,7 +118,7 @@ const FIRE_TTL = 30 * 86400000; // keep "once" memory for 30 days, then prune
   const cryptoSyms = new Set();
   const userLevels = new Map(); // uid -> levels[]
   for (const userDoc of users.docs) {
-    const snap = await db.doc(userDoc.ref.collection("appData").doc("state")).get();
+    const snap = await userDoc.ref.collection("appData").doc("state").get();
     const levels = (snap.data() || {}).levels || [];
     userLevels.set(userDoc.id, levels);
     for (const l of levels) {
