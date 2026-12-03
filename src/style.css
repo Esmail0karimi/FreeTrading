@@ -872,6 +872,24 @@ body.dragging-fav * {
   align-items: center;
   gap: 2px;
 }
+.sync-arcus-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 10px 0 7px;
+  border-radius: 14px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #fff;
+  background: #2962ff;
+  white-space: nowrap;
+  transition: background .12s;
+}
+.sync-arcus-btn:hover { background: #3b74ff; }
+.sync-arcus-btn svg { width: 15px; height: 15px; }
+.sync-arcus-btn.off { background: transparent; color: var(--muted); border: 1px solid var(--border); }
+.sync-arcus-btn.off:hover { background: var(--hover); color: inherit; }
 .wl-name {
   display: inline-flex;
   align-items: center;

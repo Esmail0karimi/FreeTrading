@@ -1183,10 +1183,10 @@ export class App {
    * previously pushed (or already showed in-page) that has vanished from the cloud has been
    * delivered — mark it triggered and stop pushing it.
    */
-  private async arcusReconcile(force = false) {
+  private async arcusReconcile(force = false): Promise<boolean> {
     const uid = this.arcusUser?.uid;
-    if (!uid) return;
-    if (!force && this.arcusPushTimer !== null) return;
+    if (!uid) return false;
+    if (!force && this.arcusPushTimer !== null) return false;
     try {
       const inCloud = await readArcusLevels(uid);
       let consumed = false;
@@ -1211,9 +1211,30 @@ export class App {
         for (const a of active) this.pushedBefore.add(a.id);
       }
       this.lastArcusPushAt = Date.now();
+      return true;
     } catch (e) {
       console.warn('arcus reconcile failed', e);
+      return false;
     }
+  }
+
+  /** One tap: push every active alert to the Arcus app right now (like the Arcus "Sync" button). */
+  private async manualArcusSync() {
+    if (!this.arcusUser) {
+      openArcusLoginModal(() => void this.manualArcusSync());
+      return;
+    }
+    if (this.arcusPushTimer !== null) { clearTimeout(this.arcusPushTimer); this.arcusPushTimer = null; }
+    const n = this.st.alerts.filter((a) => a.active).length;
+    toast(n ? `Syncing ${n} alert${n > 1 ? 's' : ''} to the Arcus app…` : 'Syncing to Arcus…');
+    const ok = await this.arcusReconcile(true);
+    toast(
+      ok
+        ? (n ? `Synced ${n} alert${n > 1 ? 's' : ''} to the Arcus app ✓` : 'Arcus is up to date ✓')
+        : 'Sync to Arcus failed — check your connection',
+      3500,
+    );
+    if (this.rightTab === 'alerts' && this.st.rightPanel) this.buildRightPanel();
   }
 
   /** push the current alert list to the Arcus cloud so the 24/7 engine can evaluate it */
@@ -1226,6 +1247,12 @@ export class App {
     rp.append(h('div', { class: 'panel-head' },
       h('span', { class: 'panel-title' }, 'Alerts'),
       h('div', { class: 'panel-actions' },
+        h('button', {
+          class: 'sync-arcus-btn' + (this.arcusUser ? '' : ' off'),
+          title: this.arcusUser ? `Sync all alerts to the Arcus app (${this.arcusUser.email ?? 'Arcus'})` : 'Sign in to sync alerts to the Arcus app',
+          onclick: () => void this.manualArcusSync(),
+          html: `${icon('reset')}<span>Sync</span>`,
+        }),
         h('button', { class: 'icon-btn', title: 'Create alert', html: icon('plus'), onclick: () => this.createAlert() }),
         h('button', { class: 'icon-btn', title: 'Alerts menu', html: '⋯', onclick: (e: MouseEvent) => openMenu(e.currentTarget as HTMLElement, [
           { header: true, label: this.arcusUser ? `Phone alerts on · ${this.arcusUser.email ?? 'Arcus'}` : 'Phone alerts (Arcus app)' },
