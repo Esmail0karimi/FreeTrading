@@ -90,8 +90,8 @@ const FIRE_TTL = 30 * 86400000; // keep "once" memory for 30 days, then prune
     } catch (e) { console.log("DEBUG list collections failed: " + e.message); }
     try {
       const probe = await db.doc("users/x5uLBHvzOdcHEaVur4XJkhodcdy2/appData/state").get();
-      const pd = probe.exists() ? probe.data() : null;
-      console.log("DEBUG probe state exists=" + probe.exists() + " levels=" + (pd ? (pd.levels || []).length : "n/a"));
+      const pd = probe.exists ? probe.data() : null;
+      console.log("DEBUG probe state exists=" + probe.exists + " levels=" + (pd ? (pd.levels || []).length : "n/a"));
     } catch (e) { console.log("DEBUG probe failed: " + e.message); }
   }
 
