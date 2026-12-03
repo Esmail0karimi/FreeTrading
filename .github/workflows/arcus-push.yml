@@ -3,7 +3,14 @@ name: Arcus Push
 on:
   schedule:
     - cron: "*/1 * * * *"
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      test_ping:
+        description: "Send a one-time test push to every device"
+        required: false
+        default: "0"
+        type: choice
+        options: ["0", "1"]
 
 permissions:
   contents: read
@@ -29,3 +36,4 @@ jobs:
         run: node index.cjs
         env:
           FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+          ARCUS_TEST_PING: ${{ github.event.inputs.test_ping || '0' }}

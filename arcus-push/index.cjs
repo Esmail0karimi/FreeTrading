@@ -90,6 +90,25 @@ const FIRE_TTL = 30 * 86400000; // keep "once" memory for 30 days, then prune
     } catch (e) { console.log("DEBUG list collections failed: " + e.message); }
   }
 
+  // Test mode: send a one-time push to every device and exit (verify the phone path).
+  if (process.env.ARCUS_TEST_PING === "1") {
+    let n = 0;
+    for (const userDoc of users.docs) {
+      const ds = await userDoc.ref.collection("devices").get();
+      const tokens = ds.docs.map(d => String(d.data().token || d.id)).filter(Boolean);
+      if (!tokens.length) { console.log("TEST user " + userDoc.id + " has no devices"); continue; }
+      await messaging.sendEachForMulticast({
+        tokens,
+        data: { title: "FreeTrading test", body: "FreeTrading to Arcus pipeline is working" },
+        android: { priority: "high" },
+      });
+      n += tokens.length;
+      console.log("TEST pinged " + tokens.length + " device(s) for user " + userDoc.id);
+    }
+    console.log("TEST done, total pinged=" + n);
+    process.exit(0);
+  }
+
   // 1) Collect every active FreeTrading crypto symbol (EX:SYM) across all users, fetch once.
   const cryptoSyms = new Set();
   const userLevels = new Map(); // uid -> levels[]
