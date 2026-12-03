@@ -116,6 +116,7 @@ export class App {
   private inPageShown = new Set<string>();
   private pushedBefore = new Set<string>();
   private lastPushedKey = '';
+  private lastArcusError: string | null = null;
 
   private el = {} as Record<string, HTMLElement>;
 
@@ -1211,9 +1212,12 @@ export class App {
         for (const a of active) this.pushedBefore.add(a.id);
       }
       this.lastArcusPushAt = Date.now();
+      this.lastArcusError = null;
       return true;
     } catch (e) {
       console.warn('arcus reconcile failed', e);
+      const err = e as { code?: string; message?: string };
+      this.lastArcusError = err?.code ? `${err.code} (${err.message || err.code})` : String(err?.message || e);
       return false;
     }
   }
@@ -1231,7 +1235,7 @@ export class App {
     toast(
       ok
         ? (n ? `Synced ${n} alert${n > 1 ? 's' : ''} to the Arcus app ✓` : 'Arcus is up to date ✓')
-        : 'Sync to Arcus failed — check your connection',
+        : `Sync to Arcus failed — ${this.lastArcusError || 'unknown error'}`,
       3500,
     );
     if (this.rightTab === 'alerts' && this.st.rightPanel) this.buildRightPanel();
