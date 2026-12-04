@@ -62,12 +62,21 @@ export async function pushArcusLevels(uid: string, alerts: Alert[]): Promise<voi
   await setDoc(arcusStateRef(uid), { levels, schemaVersion: 1, updatedAt: serverTimestamp() }, { merge: true });
 }
 
-/** Read the cloud `levels` (what the Arcus engine currently has). */
-export async function readArcusLevels(uid: string): Promise<Set<string>> {
+/**
+ * Read the cloud `levels` (what the Arcus engine currently has).
+ * Returns id → enabled. `enabled: false` means the phone already fired it.
+ */
+export async function readArcusLevels(uid: string): Promise<Map<string, boolean>> {
   const snap = await getDoc(arcusStateRef(uid));
-  const data = snap.exists() ? snap.data() : null;
+  if (!snap.exists()) return new Map();
+  const data = snap.data();
   const levels = (data?.levels as unknown[]) ?? [];
-  return new Set(levels.map((l: any) => String(l?.id ?? '')).filter(Boolean));
+  const out = new Map<string, boolean>();
+  for (const l of levels) {
+    const id = String((l as any)?.id ?? '');
+    if (id) out.set(id, (l as any)?.enabled !== false);
+  }
+  return out;
 }
 
 export function onArcusAuthChanged(cb: (user: User | null) => void) {

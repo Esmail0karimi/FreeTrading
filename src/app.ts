@@ -1196,7 +1196,8 @@ export class App {
       for (const a of this.st.alerts) {
         if (!a.active) continue;
         if (!this.pushedBefore.has(a.id) && !this.inPageShown.has(a.id)) continue; // fresh, never pushed
-        if (inCloud.has(a.id)) continue;
+        // vanished from the cloud (engine consumed it), or marked disabled by the phone after firing
+        if (inCloud.has(a.id) && inCloud.get(a.id) !== false) continue;
         a.active = false;
         a.triggeredAt = a.triggeredAt ?? Date.now();
         consumed = true;
@@ -1266,13 +1267,13 @@ export class App {
             ? { label: 'Sign out of Arcus', icon: icon('live'), onClick: () => { arcusSignOut(); this.arcusUser = null; toast('Signed out of Arcus'); if (this.rightTab === 'alerts') this.buildRightPanel(); } }
             : { label: 'Sign in to enable phone alerts', icon: icon('live'), onClick: () => openArcusLoginModal(() => this.pushArcus()) },
           { separator: true },
-          { label: 'Clear triggered alerts', onClick: () => { this.st.alerts = this.st.alerts.filter((a) => a.active); this.save(); this.syncAlertLines(); this.afterAlertsChange(); this.buildRightPanel(); } },
+          { label: 'Clear triggered alerts', onClick: () => { this.st.alerts = this.st.alerts.filter((a) => !a.triggeredAt); this.save(); this.syncAlertLines(); this.afterAlertsChange(); this.buildRightPanel(); } },
           { label: 'Delete all alerts', danger: true, onClick: () => { if (!confirm('Delete all alerts?')) return; this.st.alerts = []; this.save(); this.syncAlertLines(); this.afterAlertsChange(); this.buildRightPanel(); } },
         ]) }),
       ),
     ));
-    const active = this.st.alerts.filter((a) => a.active && !a.triggeredAt);
-    const triggered = this.st.alerts.filter((a) => a.triggeredAt || !a.active);
+    const triggered = this.st.alerts.filter((a) => a.triggeredAt);
+    const active = this.st.alerts.filter((a) => !a.triggeredAt); // armed or paused, not yet triggered
     const list = h('div', { class: 'al-list' });
     if (!active.length && !triggered.length) {
       list.append(h('div', { class: 'search-empty' }, 'No alerts yet. Hover the chart near the price axis and click + , or press Alt+A.'));
@@ -1296,7 +1297,7 @@ export class App {
         h('div', { class: 'al-desc' }, `${COND_LABEL[a.cond]} ${fmtPrice(a.price)}${a.message ? ' · ' + a.message : ''}`),
         a.triggeredAt ? h('div', { class: 'al-time' }, `Triggered ${new Date(a.triggeredAt).toLocaleString()}`) : undefined,
       ),
-      h('span', { class: 'al-state' }, a.triggeredAt ? 'Triggered' : 'Active'),
+      h('span', { class: 'al-state' }, a.triggeredAt ? 'Triggered' : a.active ? 'Active' : 'Paused'),
       h('button', { class: 'icon-btn', title: a.triggeredAt ? 'Edit & re-arm' : 'Edit', html: icon('edit'), onclick: (e: MouseEvent) => { e.stopPropagation(); this.editAlert(a); } }),
       h('button', { class: 'wl-x', title: 'Delete', html: '&times;', onclick: (e: MouseEvent) => { e.stopPropagation(); this.deleteAlert(a.id); } }),
     );
@@ -1330,16 +1331,11 @@ export class App {
       const crossedDown = prev > a.price && price <= a.price;
       const hit = a.cond === 'above' ? crossedUp : a.cond === 'below' ? crossedDown : crossedUp || crossedDown;
       if (!hit) continue;
-      a.triggeredAt = Date.now();
       if (a.once) {
-        if (this.arcusUser) {
-          // signed in: keep it armed in the cloud so the Arcus phone still gets it; just
-          // avoid popping it up again in this browser session.
-          if (this.inPageShown.has(a.id)) continue;
-          this.inPageShown.add(a.id);
-        } else {
-          a.active = false; // no phone sync: consume locally
-        }
+        // one-shot: fires once, then disarms everywhere (web + phone) and never re-triggers
+        a.triggeredAt = Date.now();
+        a.active = false;
+        this.inPageShown.add(a.id);
       }
       changed = true;
       const { base, quote } = pairLabel(symbol);
