@@ -296,6 +296,10 @@ select:focus {
 [data-theme='light'] .ex-okx {
   background: #121212;
 }
+.ex-arcus {
+  background: #6c5ce7;
+  color: #fff;
+}
 @keyframes pulse {
   70% {
     box-shadow: 0 0 0 6px rgba(8, 153, 129, 0);

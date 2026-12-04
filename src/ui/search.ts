@@ -27,8 +27,8 @@ export function openSymbolSearch(opts: {
       } }, labels[v] ?? v));
     }
   };
-  mkChips(exRow, ['ALL', 'BINANCE', 'OKX'], { ALL: 'All sources', BINANCE: 'Binance', OKX: 'OKX' }, () => exFilter, (v) => (exFilter = v as any));
-  mkChips(qRow, ['All', 'USDT', 'USDC', 'FDUSD', 'BTC', 'ETH', 'EUR'], {}, () => quoteFilter, (v) => (quoteFilter = v));
+  mkChips(exRow, ['ALL', 'BINANCE', 'OKX', 'ARCUS'], { ALL: 'All sources', BINANCE: 'Binance', OKX: 'OKX', ARCUS: 'Arcus' }, () => exFilter, (v) => (exFilter = v as any));
+  mkChips(qRow, ['All', 'USDT', 'USDC', 'FDUSD', 'USD', 'BTC', 'ETH', 'EUR'], {}, () => quoteFilter, (v) => (quoteFilter = v));
 
   const list = h('div', { class: 'search-list' });
   const body = h('div', { class: 'search-body' }, h('div', { class: 'search-box', html: icon('search') }, input), exRow, qRow, list);
@@ -96,7 +96,7 @@ export function openSymbolSearch(opts: {
         h('span', { class: 'sr-desc' }, `${base} / ${quote}`),
         h('span', { class: 'sr-price' }, fmtPrice(t.last)),
         h('span', { class: 'sr-chg ' + (t.changePct >= 0 ? 'up' : 'down') }, fmtPct(t.changePct)),
-        h('span', { class: 'sr-ex' }, ex === 'BINANCE' ? 'Binance' : 'OKX'),
+        h('span', { class: 'sr-ex' }, ex === 'BINANCE' ? 'Binance' : ex === 'OKX' ? 'OKX' : 'Arcus'),
         h('button', { class: 'sr-add' + (starred ? ' on' : ''), title: starred ? 'In watchlist' : 'Add to watchlist', html: icon(starred ? 'starFill' : 'star'), onclick: (e: MouseEvent) => {
           e.stopPropagation();
           opts.toggleStar(t.id);

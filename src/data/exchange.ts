@@ -1,6 +1,6 @@
 import type { Bar, Ticker } from '../types';
 
-export type ExchangeId = 'BINANCE' | 'OKX';
+export type ExchangeId = 'BINANCE' | 'OKX' | 'ARCUS';
 
 export interface SymbolRef {
   ex: ExchangeId;
@@ -16,7 +16,7 @@ export function parseSym(id: string): SymbolRef {
   const i = id.indexOf(':');
   if (i < 0) return { ex: 'BINANCE', sym: id.toUpperCase() };
   const ex = id.slice(0, i).toUpperCase();
-  return { ex: ex === 'OKX' ? 'OKX' : 'BINANCE', sym: id.slice(i + 1).toUpperCase() };
+  return { ex: ex === 'OKX' ? 'OKX' : ex === 'ARCUS' ? 'ARCUS' : 'BINANCE', sym: id.slice(i + 1).toUpperCase() };
 }
 
 const QUOTES = ['USDT', 'FDUSD', 'USDC', 'TUSD', 'BUSD', 'USD', 'BTC', 'ETH', 'BNB', 'SOL', 'TRY', 'EUR', 'BRL', 'DAI'];

@@ -40,8 +40,8 @@ const DEFAULT_LISTS: Watchlist[] = [
     id: 'main',
     name: 'My list',
     items: [
-      SECTION + 'Majors', 'BINANCE:BTCUSDT', 'BINANCE:ETHUSDT', 'OKX:BTC-USDT', 'OKX:ETH-USDT',
-      SECTION + 'Altcoins', 'BINANCE:SOLUSDT', 'BINANCE:BNBUSDT', 'BINANCE:XRPUSDT', 'BINANCE:ADAUSDT', 'OKX:SOL-USDT',
+      SECTION + 'Majors', 'BINANCE:BTCUSDT', 'BINANCE:ETHUSDT', 'OKX:BTC-USDT', 'OKX:ETH-USDT', 'ARCUS:BTC-USD', 'ARCUS:ETH-USD',
+      SECTION + 'Altcoins', 'BINANCE:SOLUSDT', 'BINANCE:BNBUSDT', 'BINANCE:XRPUSDT', 'BINANCE:ADAUSDT', 'OKX:SOL-USDT', 'ARCUS:SOL-USD',
     ],
   },
 ];
@@ -1114,7 +1114,7 @@ export class App {
     const { base, quote, ex } = pairLabel(this.st.symbol);
     openAlertDialog({
       symbol: this.st.symbol,
-      symbolLabel: `${base}/${quote} · ${ex === 'BINANCE' ? 'Binance' : 'OKX'}`,
+      symbolLabel: `${base}/${quote} · ${ex === 'BINANCE' ? 'Binance' : ex === 'OKX' ? 'OKX' : 'Arcus'}`,
       price: price ?? last,
       last,
       defaults: this.st.alertDefaults,
@@ -1134,7 +1134,7 @@ export class App {
     const { base, quote, ex } = pairLabel(al.symbol);
     openAlertDialog({
       symbol: al.symbol,
-      symbolLabel: `${base}/${quote} · ${ex === 'BINANCE' ? 'Binance' : 'OKX'}`,
+      symbolLabel: `${base}/${quote} · ${ex === 'BINANCE' ? 'Binance' : ex === 'OKX' ? 'OKX' : 'Arcus'}`,
       price: al.price,
       last: this.tickers.get(al.symbol)?.last ?? this.chart.lastBar()?.close ?? al.price,
       defaults: this.st.alertDefaults,

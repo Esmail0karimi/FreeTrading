@@ -2,6 +2,7 @@ import type { Bar, Ticker } from '../types';
 import { intervalMs } from '../types';
 import { BinanceExchange } from './binance';
 import { OkxExchange } from './okx';
+import { ArcusExchange } from './arcus';
 import { parseSym, splitPair, symId, fetchJson, type BarListener, type Exchange, type ExchangeId, type TickerListener } from './exchange';
 
 const ARCUS_REST = ['https://api.arcus.xyz'];
@@ -72,13 +73,13 @@ export function demoBars(id: string, interval: string, count: number, endTime = 
 
 function demoTickerList(): FeedTicker[] {
   const out: FeedTicker[] = [];
-  for (const ex of ['BINANCE', 'OKX'] as ExchangeId[]) {
+  for (const ex of ['BINANCE', 'OKX', 'ARCUS'] as ExchangeId[]) {
     for (const base of Object.keys(DEMO_BASE)) {
-      const sym = ex === 'OKX' ? `${base}-USDT` : `${base}USDT`;
+      const sym = ex === 'OKX' ? `${base}-USDT` : ex === 'ARCUS' ? `${base}-USD` : `${base}USDT`;
       const id = symId(ex, sym);
       const bars = demoBars(id, '1h', 25);
       const first = bars[0].open;
-      const last = bars[bars.length - 1].close * (ex === 'OKX' ? 1.0004 : 1);
+      const last = bars[bars.length - 1].close * (ex === 'OKX' ? 1.0004 : ex === 'ARCUS' ? 1.0008 : 1);
       out.push({
         id, ex, symbol: sym, last, change: last - first, changePct: ((last - first) / first) * 100,
         high: Math.max(...bars.map((b) => b.high)), low: Math.min(...bars.map((b) => b.low)),
@@ -99,6 +100,7 @@ export class MarketFeed {
   private exchanges: Record<ExchangeId, Exchange> = {
     BINANCE: new BinanceExchange(),
     OKX: new OkxExchange(),
+    ARCUS: new ArcusExchange(),
   };
   private demoTimer: number | null = null;
   private demoBarsState = new Map<string, { bar: Bar; interval: string; cbs: Set<BarListener> }>();
@@ -114,7 +116,7 @@ export class MarketFeed {
   }
 
   exchangeList(): Exchange[] {
-    return [this.exchanges.BINANCE, this.exchanges.OKX];
+    return [this.exchanges.BINANCE, this.exchanges.OKX, this.exchanges.ARCUS];
   }
 
   setMode(m: FeedMode) {

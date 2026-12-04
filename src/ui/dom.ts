@@ -198,7 +198,7 @@ export function symbolBadge(base: string): HTMLElement {
 }
 
 export function exBadge(ex: string): HTMLElement {
-  return h('span', { class: 'ex-badge ex-' + ex.toLowerCase() }, ex === 'BINANCE' ? 'BIN' : ex);
+  return h('span', { class: 'ex-badge ex-' + ex.toLowerCase() }, ex === 'BINANCE' ? 'BIN' : ex === 'OKX' ? 'OKX' : 'ARC');
 }
 
 export type TickerMap = Map<string, Ticker>;

@@ -50,11 +50,28 @@ async function priceOkx(inst) {
   if (!Number.isFinite(p)) throw new Error("okx no last");
   return p;
 }
+async function priceArcus(market) {
+  const r = await fetch("https://api.arcus.xyz/v1/prices", {
+    headers: { Accept: "application/json", "User-Agent": "arcus-alerts" },
+  });
+  if (!r.ok) throw new Error("arcus HTTP " + r.status);
+  const d = await r.json();
+  const want = String(market).toUpperCase();
+  for (const key of Object.keys(d)) {
+    const o = d[key];
+    if (o && o.marketDisplayName && o.marketDisplayName.toUpperCase() === want) {
+      const p = parseFloat(o.markPrice != null ? o.markPrice : o.oraclePrice);
+      if (Number.isFinite(p)) return p;
+    }
+  }
+  throw new Error("arcus market not found " + market);
+}
 async function cryptoPrice(symbol) {
   const parts = String(symbol).split(":");
   const ex = (parts[0] || "").toUpperCase();
   const raw = parts[1] || "";
   if (!ex || !raw) throw new Error("bad symbol " + symbol);
+  if (ex === "ARCUS") return priceArcus(raw);
   const binancePair = ex === "BINANCE" ? raw : raw.replace(/-/g, "");
   const okxInst = ex === "OKX" ? raw : raw.replace(/(USDT|USDC|BUSD|BTC|ETH|BNB)$/, "-$1");
   const tries = ex === "BINANCE"
