@@ -50,6 +50,11 @@ export class BinanceExchange implements Exchange {
       }));
   }
 
+  async price(sym: string): Promise<number> {
+    const d = await fetchJson<{ price: string }>(REST, '/api/v3/ticker/price?symbol=' + sym, 5000);
+    return +d.price;
+  }
+
   subscribeBars(sym: string, interval: string, cb: BarListener): () => void {
     const stream = `${sym.toLowerCase()}@kline_${INTERVAL_MAP[interval] ?? '1h'}`;
     return this.addSub(this.barCbs, stream, cb);

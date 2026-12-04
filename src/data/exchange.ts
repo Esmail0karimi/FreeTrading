@@ -50,6 +50,8 @@ export interface Exchange {
   supports(interval: string): boolean;
   history(sym: string, interval: string, limit: number, endTime?: number): Promise<Bar[]>;
   tickers(): Promise<Ticker[]>;
+  /** Single current price via REST (port 443) — used as a live fallback when the WebSocket is blocked. */
+  price(sym: string): Promise<number>;
   subscribeBars(sym: string, interval: string, cb: BarListener): () => void;
   subscribeTicker(sym: string, cb: TickerListener): () => void;
   /** connection state for the status badge */

@@ -2,7 +2,18 @@ import type { Bar, Ticker } from '../types';
 import { intervalMs } from '../types';
 import { BinanceExchange } from './binance';
 import { OkxExchange } from './okx';
-import { parseSym, splitPair, symId, type BarListener, type Exchange, type ExchangeId, type TickerListener } from './exchange';
+import { parseSym, splitPair, symId, fetchJson, type BarListener, type Exchange, type ExchangeId, type TickerListener } from './exchange';
+
+const ARCUS_REST = ['https://api.arcus.xyz'];
+/** Base asset of a raw exchange symbol (BTC from "BTCUSDT" or "BTC-USDT") — used to map onto arcus.xyz "BTC-USD". */
+function arcusBase(sym: string): string {
+  const u = sym.toUpperCase();
+  const dash = u.indexOf('-');
+  if (dash > 0) return u.slice(0, dash);
+  const quotes = ['USDT','FDUSD','USDC','TUSD','BUSD','USD','BTC','ETH','BNB','SOL','EUR','TRY','BRL'];
+  for (const q of quotes) if (u.endsWith(q) && u.length > q.length) return u.slice(0, -q.length);
+  return u;
+}
 
 export type FeedMode = 'live' | 'demo';
 export type { ExchangeId };
@@ -151,6 +162,28 @@ export class MarketFeed {
     }
     if (!ok) return demoTickerList();
     return out;
+  }
+
+  /** Current price for a symbol via REST (port 443). Falls back to arcus.xyz when the exchange is unreachable. */
+  async price(id: string): Promise<number> {
+    if (this.mode === 'demo') return NaN;
+    const { ex, sym } = parseSym(id);
+    try {
+      const p = await this.exchanges[ex].price(sym);
+      if (Number.isFinite(p) && p > 0) return p;
+    } catch { /* fall through to arcus.xyz */ }
+    try {
+      const target = arcusBase(sym) + '-USD';
+      const obj = await fetchJson<Record<string, any>>(ARCUS_REST, '/v1/prices', 5000);
+      for (const key of Object.keys(obj)) {
+        const o = obj[key];
+        if (o && String(o.marketDisplayName || o.symbol || '').toUpperCase() === target) {
+          const p = +(o.markPrice ?? o.oraclePrice);
+          if (Number.isFinite(p) && p > 0) return p;
+        }
+      }
+    } catch { /* give up */ }
+    return NaN;
   }
 
   /* ---------- realtime ---------- */

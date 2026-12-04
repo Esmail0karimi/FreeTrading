@@ -72,6 +72,12 @@ export class OkxExchange implements Exchange {
       });
   }
 
+  async price(sym: string): Promise<number> {
+    const r = await fetchJson<OkxResp<any[]>>(REST, '/api/v5/market/ticker?instId=' + sym, 5000);
+    if (r.code !== '0') throw new Error(r.msg || 'OKX error');
+    return +r.data[0].last;
+  }
+
   subscribeBars(sym: string, interval: string, cb: BarListener): () => void {
     const channel = 'candle' + (BAR_MAP[interval] ?? '1H');
     return this.addSub(this.barCbs, channel, sym, cb, this.sockBiz);

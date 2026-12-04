@@ -104,6 +104,7 @@ export class App {
   private loadSeq = 0;
   private saveTimer: number | null = null;
   private lastPrices = new Map<string, number>();
+  private alertRestPoll: number | null = null;
   private wlBody: HTMLElement | undefined;
   private favoriteToolsEl: HTMLElement | undefined;
   private favBar: HTMLElement | undefined;
@@ -165,6 +166,7 @@ export class App {
     this.loadSymbol(true);
     this.refreshTickers();
     this.subscribeWatchlist();
+    this.startAlertRestPoll();
     setInterval(() => this.refreshTickers(), 60_000);
     onArcusAuthChanged(async (user) => {
       this.arcusUser = user;
@@ -289,7 +291,7 @@ export class App {
     const ex = this.feed.exchange(parseSym(this.st.symbol).ex);
     const ok = live && ex.connected();
     this.el.feedBadge.className = 'feed-badge ' + (live ? (ok ? 'live' : 'wait') : 'demo');
-    this.el.feedBadge.innerHTML = `<span class="dot"></span>${live ? (ok ? 'Live · ' : 'Connecting · ') + ex.name : 'Demo data'}`;
+    this.el.feedBadge.innerHTML = `<span class="dot"></span>${live ? (ok ? 'Live · ' : 'Live (REST) · ') + ex.name : 'Demo data'}`;
   }
 
   private openFeedMenu(anchor: HTMLElement) {
@@ -1298,6 +1300,23 @@ export class App {
       h('button', { class: 'icon-btn', title: a.triggeredAt ? 'Edit & re-arm' : 'Edit', html: icon('edit'), onclick: (e: MouseEvent) => { e.stopPropagation(); this.editAlert(a); } }),
       h('button', { class: 'wl-x', title: 'Delete', html: '&times;', onclick: (e: MouseEvent) => { e.stopPropagation(); this.deleteAlert(a.id); } }),
     );
+  }
+
+  private startAlertRestPoll() {
+    this.stopAlertRestPoll();
+    this.alertRestPoll = window.setInterval(async () => {
+      if (this.feed.mode !== 'live') return;
+      const syms = new Set<string>(this.st.alerts.filter((a) => a.active).map((a) => a.symbol));
+      for (const s of syms) {
+        try {
+          const p = await this.feed.price(s);
+          if (Number.isFinite(p) && p > 0) this.checkAlerts(s, p);
+        } catch { /* ignore */ }
+      }
+    }, 2000);
+  }
+  private stopAlertRestPoll() {
+    if (this.alertRestPoll !== null) { clearInterval(this.alertRestPoll); this.alertRestPoll = null; }
   }
 
   private checkAlerts(symbol: string, price: number) {
