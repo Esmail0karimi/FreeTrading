@@ -1029,8 +1029,10 @@ export class Chart {
           for (let i = from; i <= to; i++) take(s[i]);
         });
       }
-      for (const a of this.alerts) take(a.price);
-      for (const d of this.drawings) if (d.type === 'hline' || d.type === 'hray') take(d.pts[0].p);
+      // Alert lines and horizontal line drawings are deliberately NOT part of autoscale:
+      // a line far from the current price must not stretch the axis (which crushed the
+      // candles and made the lines appear to drift). Lines are still drawn whenever they
+      // fall inside the visible price range.
     } else {
       const inst = this.indicators.find((i) => i.uid === pane.id);
       const vals = this.indValues.get(pane.id) ?? [];
