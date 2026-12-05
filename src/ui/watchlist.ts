@@ -60,7 +60,7 @@ export interface WatchlistHost {
   changed(): void;
 }
 
-let drag: { from: number } | null = null;
+let drag: { from: number; kind: 'row' | 'pill'; list: Watchlist | null } | null = null;
 
 export function renderWatchlistPanel(rp: HTMLElement, host: WatchlistHost): HTMLElement {
   const list = host.lists().find((l) => l.id === host.activeId()) ?? host.lists()[0];
@@ -97,7 +97,9 @@ export function renderWatchlistPanel(rp: HTMLElement, host: WatchlistHost): HTML
       const inner = s.flagList
         ? h('span', { class: 'flag-dot', style: { '--flag': FLAG_COLORS.find((c) => c.id === s.flagList)?.value ?? 'transparent' } as any })
         : h('span', {}, (s.name.trim().charAt(0) || '?').toUpperCase());
-      starsRow.append(h('button', { class: 'wl-star-pill' + (s.id === list.id ? ' active' : ''), title: `Switch to "${s.name}"`, onclick: () => { host.setActive(s.id); rerender(); } }, inner));
+      const pill = h('button', { class: 'wl-star-pill' + (s.id === list.id ? ' active' : ''), title: `Switch to "${s.name}" · drag to reorder`, draggable: 'true', onclick: () => { host.setActive(s.id); rerender(); } }, inner);
+      bindPillDrag(pill, s, host, rerender);
+      starsRow.append(pill);
     }
   }
 
@@ -250,7 +252,7 @@ function countInSection(items: string[], secIdx: number): number {
 
 function bindDrag(row: HTMLElement, idx: number, list: Watchlist, host: WatchlistHost, rerender: () => void) {
   row.addEventListener('dragstart', (e) => {
-    drag = { from: idx };
+    drag = { from: idx, kind: 'row', list };
     row.classList.add('dragging');
     e.dataTransfer?.setData('text/plain', String(idx));
   });
@@ -259,7 +261,7 @@ function bindDrag(row: HTMLElement, idx: number, list: Watchlist, host: Watchlis
     row.classList.remove('dragging');
   });
   row.addEventListener('dragover', (e) => {
-    if (!drag) return;
+    if (!drag || drag.kind !== 'row') return;
     e.preventDefault();
     const r = row.getBoundingClientRect();
     row.classList.toggle('drop-before', e.clientY < r.top + r.height / 2);
@@ -269,13 +271,58 @@ function bindDrag(row: HTMLElement, idx: number, list: Watchlist, host: Watchlis
   row.addEventListener('drop', (e) => {
     e.preventDefault();
     row.classList.remove('drop-before', 'drop-after');
-    if (!drag) return;
+    if (!drag || drag.kind !== 'row') return;
     const r = row.getBoundingClientRect();
-    let to = idx + (e.clientY >= r.top + r.height / 2 ? 1 : 0);
+    const after = e.clientY >= r.top + r.height / 2;
     const from = drag.from;
-    const [moved] = list.items.splice(from, 1);
-    if (from < to) to--;
-    list.items.splice(to, 0, moved);
+    const items = list.items;
+    // dragging a section moves the whole section (header + its symbols)
+    const members = isSection(items[from]) ? countInSection(items, from) : 0;
+    const len = members + 1;
+    // dropping a section on itself or its own members is a no-op
+    if (idx >= from && idx < from + len) { drag = null; return; }
+    const to = (idx < from ? idx : idx - len) + (after ? 1 : 0);
+    const block = items.splice(from, len);
+    items.splice(to, 0, ...block);
+    drag = null;
+    host.changed();
+    rerender();
+  });
+}
+
+/** Drag a starred-list pill to reorder the starred lists (and the list menu that follows them). */
+function bindPillDrag(pill: HTMLElement, list: Watchlist, host: WatchlistHost, rerender: () => void) {
+  pill.addEventListener('dragstart', (e) => {
+    drag = { from: 0, kind: 'pill', list };
+    pill.classList.add('dragging');
+    e.dataTransfer?.setData('text/plain', 'pill');
+  });
+  pill.addEventListener('dragend', () => {
+    drag = null;
+    pill.classList.remove('dragging', 'drop-before', 'drop-after');
+  });
+  pill.addEventListener('dragover', (e) => {
+    if (!drag || drag.kind !== 'pill') return;
+    e.preventDefault();
+    const r = pill.getBoundingClientRect();
+    pill.classList.toggle('drop-before', e.clientX < r.left + r.width / 2);
+    pill.classList.toggle('drop-after', e.clientX >= r.left + r.width / 2);
+  });
+  pill.addEventListener('dragleave', () => pill.classList.remove('drop-before', 'drop-after'));
+  pill.addEventListener('drop', (e) => {
+    e.preventDefault();
+    pill.classList.remove('drop-before', 'drop-after');
+    if (!drag || drag.kind !== 'pill' || !drag.list) return;
+    const r = pill.getBoundingClientRect();
+    const after = e.clientX >= r.left + r.width / 2;
+    const all = host.lists();
+    const fromIdx = all.indexOf(drag.list);
+    const toIdx = all.indexOf(list);
+    if (fromIdx < 0 || fromIdx === toIdx) { drag = null; return; }
+    let to = toIdx + (after ? 1 : 0);
+    const [moved] = all.splice(fromIdx, 1);
+    if (fromIdx < to) to--;
+    all.splice(to, 0, moved);
     drag = null;
     host.changed();
     rerender();

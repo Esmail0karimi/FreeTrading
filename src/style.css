@@ -780,6 +780,32 @@ body.dragging-fav * {
   width: 12px;
   height: 12px;
 }
+.wl-star-pill[draggable='true'] {
+  cursor: grab;
+}
+.wl-star-pill.dragging {
+  opacity: 0.4;
+}
+.wl-star-pill.drop-before,
+.wl-star-pill.drop-after {
+  position: relative;
+}
+.wl-star-pill.drop-before::before,
+.wl-star-pill.drop-after::after {
+  content: '';
+  position: absolute;
+  top: -3px;
+  bottom: -3px;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--accent);
+}
+.wl-star-pill.drop-before::before {
+  left: -3px;
+}
+.wl-star-pill.drop-after::after {
+  right: -3px;
+}
 .flag-dot {
   display: inline-block;
   width: 9px;
