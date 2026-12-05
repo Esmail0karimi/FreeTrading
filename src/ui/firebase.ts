@@ -79,6 +79,23 @@ export async function readArcusLevels(uid: string): Promise<Map<string, boolean>
   return out;
 }
 
+/** Latest heartbeat from the Arcus Android app (it pings ~every minute while running). */
+export async function readPhoneState(uid: string): Promise<{ lastSeen: number; activeLevels: number } | null> {
+  try {
+    const snap = await getDoc(doc(db, 'users', uid, 'appData', 'phoneState'));
+    if (!snap.exists()) return null;
+    const d = snap.data() as { lastSeen?: unknown; activeLevels?: unknown };
+    let lastSeen = 0;
+    if (typeof d.lastSeen === 'number') lastSeen = d.lastSeen;
+    else if (d.lastSeen && typeof (d.lastSeen as { toMillis?: unknown }).toMillis === 'function') {
+      lastSeen = (d.lastSeen as { toMillis: () => number }).toMillis();
+    }
+    return { lastSeen, activeLevels: Number(d.activeLevels ?? 0) };
+  } catch {
+    return null;
+  }
+}
+
 export function onArcusAuthChanged(cb: (user: User | null) => void) {
   return onAuthStateChanged(auth, cb);
 }

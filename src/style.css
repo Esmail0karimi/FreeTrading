@@ -920,6 +920,10 @@ body.dragging-fav * {
 .sync-arcus-btn svg { width: 15px; height: 15px; }
 .sync-arcus-btn.off { background: transparent; color: var(--muted); border: 1px solid var(--border); }
 .sync-arcus-btn.off:hover { background: var(--hover); color: inherit; }
+.sync-arcus-btn.ok { background: #089981; }
+.sync-arcus-btn.ok:hover { background: #0ab08f; }
+.sync-arcus-btn.err { background: #f23645; }
+.sync-arcus-btn.err:hover { background: #f55561; }
 .wl-name {
   display: inline-flex;
   align-items: center;

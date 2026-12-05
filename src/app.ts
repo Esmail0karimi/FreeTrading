@@ -11,7 +11,7 @@ import { COND_LABEL, openAlertDialog, type Alert, type AlertDefaults } from './u
 import { isSection, listItems, renderWatchlistPanel, SECTION, updateWatchRow, type Watchlist, type WatchlistHost } from './ui/watchlist';
 import { openSymbolSearch } from './ui/search';
 import { notify, playSound } from './ui/sound';
-import { onArcusAuthChanged, pushArcusLevels, readArcusLevels, arcusSignOut, type User } from './ui/firebase';
+import { onArcusAuthChanged, pushArcusLevels, readArcusLevels, readPhoneState, arcusSignOut, type User } from './ui/firebase';
 import { openArcusLoginModal } from './ui/arcusLogin';
 
 interface AppState {
@@ -120,6 +120,11 @@ export class App {
   private pushedBefore = new Set<string>();
   private lastPushedKey = '';
   private lastArcusError: string | null = null;
+  /** Alerts missing from the cloud: id → first-seen-missing time (guards against stale overwrites). */
+  private missingSince = new Map<string, number>();
+  /** Outcome of the last manual sync, shown on the Sync button. */
+  private lastSyncResult: { ok: boolean; detail: string } | null = null;
+  private lastArcusErrorRaw: unknown = null;
 
   private el = {} as Record<string, HTMLElement>;
 
@@ -1224,11 +1229,26 @@ export class App {
       for (const a of this.st.alerts) {
         if (!a.active) continue;
         if (!this.pushedBefore.has(a.id) && !this.inPageShown.has(a.id)) continue; // fresh, never pushed
-        // vanished from the cloud (engine consumed it), or marked disabled by the phone after firing
-        if (inCloud.has(a.id) && inCloud.get(a.id) !== false) continue;
+        const enabled = inCloud.get(a.id);
+        if (enabled === true) {
+          this.missingSince.delete(a.id);
+          continue; // still armed in the cloud
+        }
+        if (enabled === false) {
+          // present but disabled: the phone fired it — consume immediately
+        } else {
+          // missing from the cloud: require 30s of absence before consuming, so a
+          // stale write from another tab/session cannot silently eat a live alert
+          const since = this.missingSince.get(a.id);
+          if (since === undefined || Date.now() - since < 30_000) {
+            this.missingSince.set(a.id, since ?? Date.now());
+            continue;
+          }
+        }
         a.active = false;
         a.triggeredAt = a.triggeredAt ?? Date.now();
         this.clearOneShotTimer(a.id);
+        this.missingSince.delete(a.id);
         consumed = true;
       }
       if (consumed) {
@@ -1245,13 +1265,47 @@ export class App {
       }
       this.lastArcusPushAt = Date.now();
       this.lastArcusError = null;
+      this.lastArcusErrorRaw = null;
       return true;
     } catch (e) {
       console.warn('arcus reconcile failed', e);
       const err = e as { code?: string; message?: string };
       this.lastArcusError = err?.code ? `${err.code} (${err.message || err.code})` : String(err?.message || e);
+      this.lastArcusErrorRaw = e;
       return false;
     }
+  }
+
+  /** Translate a Firestore failure into a human reason. */
+  private static arcusErrorReason(e: unknown): string {
+    const err = e as { code?: string; message?: string };
+    const code = err?.code ?? '';
+    switch (code) {
+      case 'unavailable': return 'network error — check your internet connection';
+      case 'unauthenticated': return 'you are not authenticated — sign in to Arcus again';
+      case 'permission-denied': return 'no write permission — check you signed in with the right Arcus account';
+      case 'resource-exhausted': return 'cloud quota exceeded — try again in a minute';
+      case 'failed-precondition': return 'conflict with the cloud state — try again';
+      default: break;
+    }
+    return err?.message || code || String(e);
+  }
+
+  /** Re-read the cloud right after a push and count active alerts that are not really there. */
+  private async verifyArcusPush(uid: string): Promise<number> {
+    try {
+      const inCloud = await readArcusLevels(uid);
+      return this.st.alerts.filter((a) => a.active && inCloud.get(a.id) !== true).length;
+    } catch {
+      return -1; // could not verify
+    }
+  }
+
+  private applySyncBtn(state: 'ok' | 'err' | null) {
+    const btn = this.el.right.querySelector('.sync-arcus-btn') as HTMLElement | null;
+    if (!btn) return;
+    btn.classList.remove('ok', 'err');
+    if (state) btn.classList.add(state);
   }
 
   /** One tap: push every active alert to the Arcus app right now (like the Arcus "Sync" button). */
@@ -1261,16 +1315,36 @@ export class App {
       return;
     }
     if (this.arcusPushTimer !== null) { clearTimeout(this.arcusPushTimer); this.arcusPushTimer = null; }
+    const uid = this.arcusUser.uid;
     const n = this.st.alerts.filter((a) => a.active).length;
     toast(n ? `Syncing ${n} alert${n > 1 ? 's' : ''} to the Arcus app…` : 'Syncing to Arcus…');
     const ok = await this.arcusReconcile(true);
-    toast(
-      ok
-        ? (n ? `Synced ${n} alert${n > 1 ? 's' : ''} to the Arcus app ✓` : 'Arcus is up to date ✓')
-        : `Sync to Arcus failed — ${this.lastArcusError || 'unknown error'}`,
-      3500,
-    );
     if (this.rightTab === 'alerts' && this.st.rightPanel) this.buildRightPanel();
+    if (!ok) {
+      const reason = App.arcusErrorReason(this.lastArcusErrorRaw ?? new Error(this.lastArcusError ?? 'unknown error'));
+      this.lastSyncResult = { ok: false, detail: `Sync failed — ${reason}` };
+      this.applySyncBtn('err');
+      toast(`Sync failed — ${reason}`, 8000);
+      return;
+    }
+    // verify the write actually landed, and ask the phone (its ~1min heartbeat) if it is running
+    const [missing, phone] = await Promise.all([this.verifyArcusPush(uid), readPhoneState(uid)]);
+    const bits: string[] = [];
+    bits.push(n ? `${n} alert${n > 1 ? 's' : ''} in the cloud ✓` : 'no active alerts — cloud is up to date ✓');
+    if (missing > 0) bits.push(`⚠ ${missing} not confirmed in the cloud`);
+    if (missing === -1) bits.push('⚠ could not verify the cloud');
+    if (phone) {
+      const age = Date.now() - phone.lastSeen;
+      bits.push(age < 3 * 60_000
+        ? `phone app online (${phone.activeLevels} active levels)`
+        : `phone app NOT detected — last seen ${Math.round(age / 60_000)} min ago; open the Arcus app on your phone`);
+    } else {
+      bits.push('phone: no heartbeat received — open the Arcus app on your phone and sign in');
+    }
+    const detail = bits.join(' · ');
+    this.lastSyncResult = { ok: missing === 0, detail: `${detail} · ${new Date().toLocaleTimeString('en-GB')}` };
+    this.applySyncBtn(missing === 0 ? 'ok' : 'err');
+    toast(detail, missing === 0 ? 3500 : 8000);
   }
 
   /** push the current alert list to the Arcus cloud so the 24/7 engine can evaluate it */
@@ -1283,12 +1357,14 @@ export class App {
     rp.append(h('div', { class: 'panel-head' },
       h('span', { class: 'panel-title' }, 'Alerts'),
       h('div', { class: 'panel-actions' },
-        h('button', {
-          class: 'sync-arcus-btn' + (this.arcusUser ? '' : ' off'),
-          title: this.arcusUser ? `Sync all alerts to the Arcus app (${this.arcusUser.email ?? 'Arcus'})` : 'Sign in to sync alerts to the Arcus app',
-          onclick: () => void this.manualArcusSync(),
-          html: `${icon('reset')}<span>Sync</span>`,
-        }),
+         h('button', {
+           class: 'sync-arcus-btn' + (this.arcusUser ? '' : ' off') + (this.arcusUser && this.lastSyncResult ? (this.lastSyncResult.ok ? ' ok' : ' err') : ''),
+           title: this.arcusUser
+             ? (this.lastSyncResult ? `Sync · last: ${this.lastSyncResult.detail}` : `Sync all alerts to the Arcus app (${this.arcusUser.email ?? 'Arcus'})`)
+             : 'Sign in to sync alerts to the Arcus app',
+           onclick: () => void this.manualArcusSync(),
+           html: `${icon('reset')}<span>Sync</span>`,
+         }),
         h('button', { class: 'icon-btn', title: 'Create alert', html: icon('plus'), onclick: () => this.createAlert() }),
         h('button', { class: 'icon-btn', title: 'Alerts menu', html: '⋯', onclick: (e: MouseEvent) => openMenu(e.currentTarget as HTMLElement, [
           { header: true, label: this.arcusUser ? `Phone alerts on · ${this.arcusUser.email ?? 'Arcus'}` : 'Phone alerts (Arcus app)' },
