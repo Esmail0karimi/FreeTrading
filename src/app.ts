@@ -1325,9 +1325,10 @@ export class App {
 
   private oneShotTimers = new Map<string, number>();
   /**
-   * After the in-page fire, wait ~20s before removing the alert from the cloud so the
-   * phone can deliver its own notification + sound for the same crossing. If the user
-   * re-arms or deletes the alert first, the timer is cancelled.
+   * After the in-page fire, wait ~60s before removing the alert from the cloud so the
+   * phone can deliver its own notification + sound for the same crossing (the phone
+   * checks every second, but its price source may be slow in restricted networks).
+   * If the user re-arms or deletes the alert first, the timer is cancelled.
    */
   private scheduleOneShotDisarm(id: string) {
     if (this.oneShotTimers.has(id)) return;
@@ -1341,7 +1342,7 @@ export class App {
         this.afterAlertsChange();
         if (this.rightTab === 'alerts' && this.st.rightPanel) this.buildRightPanel();
       }
-    }, 20_000));
+    }, 60_000));
   }
   private clearOneShotTimer(id: string) {
     const t = this.oneShotTimers.get(id);
