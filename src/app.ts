@@ -150,13 +150,6 @@ export class App {
     };
     this.chart.onContext = (info) => this.openChartContext(info);
     window.addEventListener('resize', () => this.applyFavBarPos());
-    this.feed.onModeChange = () => {
-      this.renderFeedBadge();
-      toast(this.feed.mode === 'demo' ? 'Live data unreachable – switched to offline demo data' : 'Live data enabled');
-      this.loadSymbol(false);
-      this.subscribeWatchlist();
-      this.refreshTickers();
-    };
     this.feed.onStateChange = () => this.renderFeedBadge();
 
     this.applyTheme();
@@ -288,19 +281,14 @@ export class App {
   }
 
   private renderFeedBadge() {
-    const live = this.feed.mode === 'live';
     const ex = this.feed.exchange(parseSym(this.st.symbol).ex);
-    const ok = live && ex.connected();
-    this.el.feedBadge.className = 'feed-badge ' + (live ? (ok ? 'live' : 'wait') : 'demo');
-    this.el.feedBadge.innerHTML = `<span class="dot"></span>${live ? (ok ? 'Live · ' : 'Live (REST) · ') + ex.name : 'Demo data'}`;
+    const ok = ex.connected();
+    this.el.feedBadge.className = 'feed-badge ' + (ok ? 'live' : 'wait');
+    this.el.feedBadge.innerHTML = `<span class="dot"></span>${ok ? 'Live · ' : 'Live (REST) · '}${ex.name}`;
   }
 
   private openFeedMenu(anchor: HTMLElement) {
     openMenu(anchor, [
-      { label: 'Data source', header: true },
-      { label: 'Live exchange data', active: this.feed.mode === 'live', onClick: () => this.feed.setMode('live') },
-      { label: 'Offline demo data', active: this.feed.mode === 'demo', onClick: () => this.feed.setMode('demo') },
-      { separator: true },
       { label: 'Connections', header: true },
       ...this.feed.exchangeList().map((ex) => ({ label: `${ex.name}: ${ex.connected() ? 'connected' : 'offline'}`, active: ex.connected() })),
     ]);
@@ -752,7 +740,7 @@ export class App {
         h('div', { class: 'info-price ' + ((t?.changePct ?? 0) >= 0 ? 'up' : 'down') }, t ? fmtPrice(t.last) : last ? fmtPrice(last.close) : '—'),
         h('div', { class: 'info-chg ' + ((t?.changePct ?? 0) >= 0 ? 'up' : 'down') }, t ? `${t.change >= 0 ? '+' : ''}${fmtPrice(t.change)} (${fmtPct(t.changePct)})` : ''),
       ),
-      row('Exchange', this.feed.mode === 'live' ? this.feed.exchange(ex).name : 'Demo'),
+      row('Exchange', this.feed.exchange(ex).name),
       row('24h High', t ? fmtPrice(t.high) : '—'),
       row('24h Low', t ? fmtPrice(t.low) : '—'),
       row(`24h Volume (${base})`, t ? Math.round(t.volume).toLocaleString('en-US') : '—'),
@@ -890,7 +878,7 @@ export class App {
       if (!glob && !per) this.chart.addIndicator('ema', { length: 50 }, false);
     }
     const { base, quote, ex } = pairLabel(symbol);
-    this.chart.setWatermark(`${base}${quote}, ${intervalLabel(interval)}`, `${base} / ${quote} · ${intervalLabel(interval)} · ${this.feed.mode === 'live' ? this.feed.exchange(ex).name : 'Demo'}`);
+    this.chart.setWatermark(`${base}${quote}, ${intervalLabel(interval)}`, `${base} / ${quote} · ${intervalLabel(interval)} · ${this.feed.exchange(ex).name}`);
     this.chart.setData(bars, intervalMs(interval), resetView);
     if (this.st.chartView) this.chart.setView(this.st.chartView);
     this.syncAlertLines();
@@ -910,6 +898,7 @@ export class App {
     const seq = this.loadSeq;
     const older = await this.feed.history(this.st.symbol, this.st.interval, 1000, firstTime - 1);
     if (seq !== this.loadSeq) return;
+    if (!older.length) return; // live data unreachable right now — do not mark history exhausted, retry later
     this.chart.prependBars(older);
   }
 
@@ -1309,7 +1298,6 @@ export class App {
   private startAlertRestPoll() {
     this.stopAlertRestPoll();
     this.alertRestPoll = window.setInterval(async () => {
-      if (this.feed.mode !== 'live') return;
       const syms = new Set<string>(this.st.alerts.filter((a) => a.active).map((a) => a.symbol));
       for (const s of syms) {
         try {
