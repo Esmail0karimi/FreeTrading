@@ -99,6 +99,8 @@ export class App {
   private chart!: Chart;
   private tickers = new Map<string, FeedTicker>();
   private allSymbols: FeedTicker[] = [];
+  /** Today's change % (from the daily candle open) per watchlist symbol — matches TradingView's "today". */
+  private dayChange = new Map<string, number>();
   private unsubBars: (() => void) | null = null;
   private unsubTickers: (() => void)[] = [];
   private loadSeq = 0;
@@ -684,12 +686,17 @@ export class App {
     const shown = this.st.rightPanel;
     rp.classList.toggle('hidden', !shown);
     this.el.resizer.classList.toggle('hidden', !shown);
+    // keep the watchlist scroll position across rebuilds (ticker refresh runs every 60s)
+    const prevWl = rp.querySelector('.wl-list') as HTMLElement | null;
+    const prevWlScroll = prevWl?.scrollTop ?? 0;
     rp.innerHTML = '';
     this.wlBody = undefined;
     if (!shown) return;
     rp.style.width = this.st.panelWidth + 'px';
-    if (this.rightTab === 'watchlist') this.wlBody = renderWatchlistPanel(rp, this.watchlistHost());
-    else if (this.rightTab === 'alerts') this.buildAlertsPanel(rp);
+    if (this.rightTab === 'watchlist') {
+      this.wlBody = renderWatchlistPanel(rp, this.watchlistHost());
+      this.wlBody.scrollTop = prevWlScroll;
+    } else if (this.rightTab === 'alerts') this.buildAlertsPanel(rp);
     else this.buildInfoPanel(rp);
   }
 
@@ -779,8 +786,13 @@ export class App {
     this.st.symbol = id;
     this.save();
     this.renderHeader();
-    if (this.rightTab === 'watchlist') this.buildRightPanel();
+    if (this.rightTab === 'watchlist') this.updateWatchlistActive(id);
     this.loadSymbol(true);
+  }
+
+  /** Highlight the active row in place — a full panel rebuild would reset the watchlist scroll. */
+  private updateWatchlistActive(id: string) {
+    this.wlBody?.querySelectorAll<HTMLElement>('.wl-row').forEach((r) => r.classList.toggle('active', r.dataset.sym === id));
   }
 
   private setInterval(v: string) {
@@ -907,7 +919,31 @@ export class App {
     if (!list.length) return;
     this.allSymbols = list;
     for (const t of list) this.tickers.set(t.id, t);
+    await this.refreshDayChanges();
     if (this.rightTab === 'watchlist' && this.st.rightPanel) this.buildRightPanel();
+  }
+
+  /**
+   * The exchange ticker "24h change" is a rolling 24h window, but TradingView shows
+   * "today" (since the daily candle open). For the small watchlist set we fetch the
+   * daily candle and use its open as the reference, so the watchlist % matches TV.
+   */
+  private async refreshDayChanges() {
+    const ids = new Set<string>([
+      this.st.symbol,
+      ...listItems(this.activeList(), this.st.watchlists).filter((x) => !isSection(x)),
+    ]);
+    await Promise.all([...ids].map(async (id) => {
+      try {
+        const bars = await this.feed.history(id, '1d', 2);
+        const today = bars[bars.length - 1];
+        if (today && today.open > 0) this.dayChange.set(id, ((today.close - today.open) / today.open) * 100);
+      } catch { /* network blip: keep the previous value */ }
+    }));
+    for (const [id, pct] of this.dayChange) {
+      const t = this.tickers.get(id);
+      if (t) t.changePct = pct;
+    }
   }
 
   private subscribeWatchlist() {
@@ -920,7 +956,8 @@ export class App {
     ]);
     for (const id of ids) {
       this.unsubTickers.push(this.feed.subscribeTicker(id, (t) => {
-        const ft: FeedTicker = { ...t, id, ex: parseSym(id).ex };
+        const dp = this.dayChange.get(id);
+        const ft: FeedTicker = { ...t, id, ex: parseSym(id).ex, changePct: dp ?? t.changePct };
         this.tickers.set(id, ft);
         updateWatchRow(this.wlBody, ft);
         this.checkAlerts(id, t.last);
@@ -928,7 +965,7 @@ export class App {
           const p = this.el.right.querySelector('.info-price');
           if (p) {
             p.textContent = fmtPrice(t.last);
-            p.className = 'info-price ' + (t.changePct >= 0 ? 'up' : 'down');
+            p.className = 'info-price ' + (ft.changePct >= 0 ? 'up' : 'down');
           }
         }
       }));

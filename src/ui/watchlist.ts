@@ -85,7 +85,7 @@ export function renderWatchlistPanel(rp: HTMLElement, host: WatchlistHost): HTML
       h('button', { class: 'icon-btn', title: 'Watchlist menu', html: '⋯', onclick: (e: MouseEvent) => openListMenu(e.currentTarget as HTMLElement, host, () => rerender()) }),
     ),
   );
-  const cols = h('div', { class: 'wl-cols' }, h('span', {}, 'Symbol'), h('span', {}, 'Last'), h('span', {}, 'Chg%'), h('span', {}));
+  const cols = h('div', { class: 'wl-cols' }, h('span', {}, 'Symbol'), h('span', {}, 'Last'), h('span', {}, 'Day %'), h('span', {}));
   const body = h('div', { class: 'wl-list' });
 
   /* quick-access box of all starred lists: first letter for regular lists, color dot for flag lists */
