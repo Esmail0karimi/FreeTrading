@@ -142,6 +142,7 @@ export class App {
       a.price = price;
       a.active = true;
       a.triggeredAt = undefined;
+      this.clearOneShotTimer(id);
       this.save();
       this.syncAlertLines();
       this.afterAlertsChange();
@@ -173,7 +174,7 @@ export class App {
       if (user) await this.arcusReconcile(true);
       if (this.rightTab === 'alerts' && this.st.rightPanel) this.buildRightPanel();
     });
-    setInterval(() => { if (this.arcusUser) void this.arcusReconcile(); }, 45_000);
+    setInterval(() => { if (this.arcusUser) void this.arcusReconcile(); }, 20_000);
   }
 
   /* ================================================================ shell */
@@ -1143,6 +1144,7 @@ export class App {
         const i = this.st.alerts.findIndex((x) => x.id === a.id);
         if (i >= 0) this.st.alerts[i] = a;
         this.inPageShown.delete(a.id);
+        this.clearOneShotTimer(a.id);
         this.st.alertDefaults = defs;
         this.save();
         this.syncAlertLines();
@@ -1200,6 +1202,7 @@ export class App {
         if (inCloud.has(a.id) && inCloud.get(a.id) !== false) continue;
         a.active = false;
         a.triggeredAt = a.triggeredAt ?? Date.now();
+        this.clearOneShotTimer(a.id);
         consumed = true;
       }
       if (consumed) {
@@ -1320,6 +1323,31 @@ export class App {
     if (this.alertRestPoll !== null) { clearInterval(this.alertRestPoll); this.alertRestPoll = null; }
   }
 
+  private oneShotTimers = new Map<string, number>();
+  /**
+   * After the in-page fire, wait ~20s before removing the alert from the cloud so the
+   * phone can deliver its own notification + sound for the same crossing. If the user
+   * re-arms or deletes the alert first, the timer is cancelled.
+   */
+  private scheduleOneShotDisarm(id: string) {
+    if (this.oneShotTimers.has(id)) return;
+    this.oneShotTimers.set(id, window.setTimeout(() => {
+      this.oneShotTimers.delete(id);
+      const a = this.st.alerts.find((x) => x.id === id);
+      if (a && a.once && a.active) {
+        a.active = false;
+        this.save();
+        this.syncAlertLines();
+        this.afterAlertsChange();
+        if (this.rightTab === 'alerts' && this.st.rightPanel) this.buildRightPanel();
+      }
+    }, 20_000));
+  }
+  private clearOneShotTimer(id: string) {
+    const t = this.oneShotTimers.get(id);
+    if (t !== undefined) { clearTimeout(t); this.oneShotTimers.delete(id); }
+  }
+
   private checkAlerts(symbol: string, price: number) {
     const prev = this.lastPrices.get(symbol);
     this.lastPrices.set(symbol, price);
@@ -1332,10 +1360,17 @@ export class App {
       const hit = a.cond === 'above' ? crossedUp : a.cond === 'below' ? crossedDown : crossedUp || crossedDown;
       if (!hit) continue;
       if (a.once) {
-        // one-shot: fires once, then disarms everywhere (web + phone) and never re-triggers
+        if (a.triggeredAt) continue; // already fired — never re-triggers
         a.triggeredAt = Date.now();
-        a.active = false;
         this.inPageShown.add(a.id);
+        if (this.arcusUser) {
+          // keep it armed in the cloud for a short grace window so the Arcus phone
+          // (1-second checks) can fire its own notification + sound for the same
+          // crossing; disarm everywhere right after.
+          this.scheduleOneShotDisarm(a.id);
+        } else {
+          a.active = false; // no phone sync: consume immediately
+        }
       }
       changed = true;
       const { base, quote } = pairLabel(symbol);
