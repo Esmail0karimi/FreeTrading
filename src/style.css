@@ -611,6 +611,18 @@ body.dragging-fav * {
   flex: 1;
   width: auto;
 }
+/* Dedicated News/Agent window (?view=news|agent): the section owns the whole window */
+.layout.detached .header,
+.layout.detached .left-toolbar,
+.layout.detached .center-col,
+.layout.detached .panel-resizer,
+.layout.detached .right-bar {
+  display: none !important;
+}
+.layout.detached .right-panel {
+  flex: 1;
+  width: auto;
+}
 .panel-head {
   height: 44px;
   flex: none;

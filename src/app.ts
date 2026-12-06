@@ -136,12 +136,22 @@ export class App {
   private lastArcusErrorRaw: unknown = null;
   /** Latest auto-scan extra signals, shared between the Analysis and Agent tabs. */
   private anExtra: { ready: Sig2[]; watch: Sig2[] } = { ready: [], watch: [] };
+  /** This window is a dedicated News/Agent window (opened via ?view=news|agent) — no chart UI. */
+  private detached: 'news' | 'agent' | null = (() => {
+    const v = new URLSearchParams(location.search).get('view');
+    return v === 'news' || v === 'agent' ? v : null;
+  })();
   private newsPanel: { dispose: () => void } | null = null;
   private agentPanel: { dispose: () => void } | null = null;
 
   private el = {} as Record<string, HTMLElement>;
 
   constructor(private root: HTMLElement) {
+    if (this.detached) {
+      this.rightTab = this.detached;
+      this.st.rightPanel = true;
+      document.title = (this.detached === 'news' ? 'News · ' : 'Agent · ') + 'FreeTrading';
+    }
     this.buildShell();
     this.chart = new Chart(this.el.chart);
     this.chart.onChange = () => this.persistChart();
@@ -212,7 +222,8 @@ export class App {
     const right = h('div', { class: 'right-panel' });
     const rightBar = h('div', { class: 'right-bar' });
     const bottom = h('div', { class: 'bottom-bar' });
-    this.root.append(h('div', { class: 'layout' }, header, h('div', { class: 'main-row' }, left, h('div', { class: 'center-col' }, chartArea, bottom), resizer, right, rightBar)));
+    const layout = h('div', { class: 'layout' + (this.detached ? ' detached' : '') }, header, h('div', { class: 'main-row' }, left, h('div', { class: 'center-col' }, chartArea, bottom), resizer, right, rightBar));
+    this.root.append(layout);
     document.body.append(favBar);
     Object.assign(this.el, { header, left, chartArea, chart: chartEl, drawingBar, favBar, right, rightBar, bottom, resizer });
     right.style.width = this.st.panelWidth + 'px';
@@ -691,6 +702,10 @@ export class App {
       rb.append(h('button', {
         class: 'rb-btn' + (this.st.rightPanel && this.rightTab === id ? ' active' : ''), title, html: ic === 'news' ? NEWS_ICON : ic === 'agent' ? AGENT_ICON : icon(ic),
         onclick: () => {
+          if (id === 'news' || id === 'agent') {
+            window.open(location.pathname + '?view=' + id, '_blank', 'width=1400,height=900');
+            return;
+          }
           if (this.st.rightPanel && this.rightTab === id) this.st.rightPanel = false;
           else {
             this.st.rightPanel = true;
@@ -1052,6 +1067,7 @@ export class App {
   /* ---------- persistence ---------- */
 
   private save() {
+    if (this.detached) return; // a News/Agent window must not overwrite the main window's state
     if (this.saveTimer !== null) clearTimeout(this.saveTimer);
     this.saveTimer = window.setTimeout(() => {
       this.saveTimer = null;
@@ -1064,6 +1080,7 @@ export class App {
   }
 
   private saveNow() {
+    if (this.detached) return;
     if (this.saveTimer !== null) clearTimeout(this.saveTimer);
     this.saveTimer = null;
     try {
