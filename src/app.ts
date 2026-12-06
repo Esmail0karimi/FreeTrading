@@ -707,8 +707,13 @@ export class App {
   private buildRightPanel() {
     const rp = this.el.right;
     const shown = this.st.rightPanel;
+    // News and Agent take over the whole chart area so their lists get full width
+    const full = shown && (this.rightTab === 'news' || this.rightTab === 'agent');
     rp.classList.toggle('hidden', !shown);
+    rp.classList.toggle('full', full);
     this.el.resizer.classList.toggle('hidden', !shown);
+    this.el.chartArea.classList.toggle('hidden', full);
+    this.el.left.classList.toggle('hidden', full);
     // keep the watchlist scroll position across rebuilds (ticker refresh runs every 60s)
     const prevWl = rp.querySelector('.wl-list') as HTMLElement | null;
     const prevWlScroll = prevWl?.scrollTop ?? 0;
@@ -719,7 +724,7 @@ export class App {
     rp.innerHTML = '';
     this.wlBody = undefined;
     if (!shown) return;
-    rp.style.width = this.st.panelWidth + 'px';
+    rp.style.width = full ? '100%' : this.st.panelWidth + 'px';
     if (this.rightTab === 'watchlist') {
       this.wlBody = renderWatchlistPanel(rp, this.watchlistHost());
       this.wlBody.scrollTop = prevWlScroll;

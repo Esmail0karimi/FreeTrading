@@ -607,6 +607,10 @@ body.dragging-fav * {
   min-height: 0;
   overflow: hidden;
 }
+.right-panel.full {
+  flex: 1;
+  width: auto;
+}
 .panel-head {
   height: 44px;
   flex: none;
