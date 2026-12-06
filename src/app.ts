@@ -13,6 +13,15 @@ import { openSymbolSearch } from './ui/search';
 import { notify, playSound } from './ui/sound';
 import { onArcusAuthChanged, pushArcusLevels, readArcusLevels, readPhoneState, arcusSignOut, type User } from './ui/firebase';
 import { openArcusLoginModal } from './ui/arcusLogin';
+import { News } from './ui/news';
+import { ReportHost } from './ui/report';
+import { AgentTab, type SetupLines } from './ui/agenttab';
+import { AnalysisTab } from './ui/analysistab';
+import { agentCandles, buildUniverse } from './data/agentfeed';
+import { type Sig2 } from './data/engine';
+
+const NEWS_ICON = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16v14H6a2 2 0 0 1-2-2zM24 10v8a2 2 0 0 1-2 2h-2"/><path d="M8 11h8M8 15h5"/></svg>';
+const AGENT_ICON = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="9" width="14" height="11" rx="3"/><path d="M14 9V5M11 5h6"/><circle cx="11.5" cy="14.5" r="1" fill="currentColor"/><circle cx="16.5" cy="14.5" r="1" fill="currentColor"/><path d="M4 14v3M24 14v3"/></svg>';
 
 interface AppState {
   symbol: string;
@@ -125,6 +134,10 @@ export class App {
   /** Outcome of the last manual sync, shown on the Sync button. */
   private lastSyncResult: { ok: boolean; detail: string } | null = null;
   private lastArcusErrorRaw: unknown = null;
+  /** Latest auto-scan extra signals, shared between the Analysis and Agent tabs. */
+  private anExtra: { ready: Sig2[]; watch: Sig2[] } = { ready: [], watch: [] };
+  private newsPanel: { dispose: () => void } | null = null;
+  private agentPanel: { dispose: () => void } | null = null;
 
   private el = {} as Record<string, HTMLElement>;
 
@@ -175,6 +188,11 @@ export class App {
       if (this.rightTab === 'alerts' && this.st.rightPanel) this.buildRightPanel();
     });
     setInterval(() => { if (this.arcusUser) void this.arcusReconcile(); }, 20_000);
+    ReportHost((base) => {
+      const id = 'BINANCE:' + base + 'USDT';
+      if (this.tickers.has(id)) this.setSymbol(id);
+      else toast('Not available in this market data: ' + base);
+    });
   }
 
   /* ================================================================ shell */
@@ -663,15 +681,15 @@ export class App {
 
   /* ---------- right panel ---------- */
 
-  private rightTab: 'watchlist' | 'alerts' | 'info' = 'watchlist';
+  private rightTab: 'watchlist' | 'alerts' | 'info' | 'news' | 'agent' = 'watchlist';
 
   private buildRightBar() {
     const rb = this.el.rightBar;
     rb.innerHTML = '';
-    const tabs: [typeof this.rightTab, string, string][] = [['watchlist', 'watchlist', 'Watchlist'], ['alerts', 'alert', 'Alerts'], ['info', 'info', 'Symbol details']];
+    const tabs: [typeof this.rightTab, string, string][] = [['watchlist', 'watchlist', 'Watchlist'], ['alerts', 'alert', 'Alerts'], ['info', 'info', 'Symbol details'], ['news', 'news', 'News'], ['agent', 'agent', 'Agent']];
     for (const [id, ic, title] of tabs) {
       rb.append(h('button', {
-        class: 'rb-btn' + (this.st.rightPanel && this.rightTab === id ? ' active' : ''), title, html: icon(ic),
+        class: 'rb-btn' + (this.st.rightPanel && this.rightTab === id ? ' active' : ''), title, html: ic === 'news' ? NEWS_ICON : ic === 'agent' ? AGENT_ICON : icon(ic),
         onclick: () => {
           if (this.st.rightPanel && this.rightTab === id) this.st.rightPanel = false;
           else {
@@ -694,6 +712,10 @@ export class App {
     // keep the watchlist scroll position across rebuilds (ticker refresh runs every 60s)
     const prevWl = rp.querySelector('.wl-list') as HTMLElement | null;
     const prevWlScroll = prevWl?.scrollTop ?? 0;
+    this.newsPanel?.dispose();
+    this.newsPanel = null;
+    this.agentPanel?.dispose();
+    this.agentPanel = null;
     rp.innerHTML = '';
     this.wlBody = undefined;
     if (!shown) return;
@@ -702,6 +724,8 @@ export class App {
       this.wlBody = renderWatchlistPanel(rp, this.watchlistHost());
       this.wlBody.scrollTop = prevWlScroll;
     } else if (this.rightTab === 'alerts') this.buildAlertsPanel(rp);
+    else if (this.rightTab === 'news') this.buildNewsPanel(rp);
+    else if (this.rightTab === 'agent') this.buildAgentPanel(rp);
     else this.buildInfoPanel(rp);
   }
 
@@ -727,6 +751,49 @@ export class App {
 
   private activeList(): Watchlist {
     return this.st.watchlists.find((l) => l.id === this.st.activeList) ?? this.st.watchlists[0];
+  }
+
+  private buildNewsPanel(rp: HTMLElement) {
+    const n = News({
+      trackedBases: new Set<string>(),
+      onOpen: (base) => {
+        const id = 'BINANCE:' + base + 'USDT';
+        if (this.tickers.has(id)) this.setSymbol(id);
+        else toast('Not available in this market data: ' + base);
+      },
+    });
+    this.newsPanel = n;
+    rp.append(n.el);
+  }
+
+  private buildAgentPanel(rp: HTMLElement) {
+    const items = this.activeList().items;
+    const syms = buildUniverse(items);
+    const a = AgentTab({
+      priceOf: (id) => this.tickers.get(id)?.last,
+      syms,
+      mySyms: syms.filter((s) => items.includes(s.symbol)).map((s) => s.base),
+      extra: this.anExtra,
+      fetchCandles: (symbol, tf, signal) => agentCandles(this.feed, symbol, tf, signal),
+      onOpenChart: (symbol, tf, setup) => this.openFromAgent(symbol, tf, setup),
+      makeAnalysis: (host) => {
+        const at = AnalysisTab({ syms, onExtra: (x) => { this.anExtra = x; } });
+        host.append(at.el);
+        return () => at.dispose();
+      },
+    });
+    this.agentPanel = a;
+    rp.append(a.el);
+  }
+
+  private openFromAgent(symbol: string, tf: string, setup: SetupLines | null) {
+    this.setSymbol(symbol);
+    if (tf) this.setInterval(tf);
+    if (setup) {
+      this.addHLine(setup.entry);
+      this.addHLine(setup.stop);
+      setup.t.forEach((tp) => this.addHLine(tp));
+    }
   }
 
   private toggleStar(id: string) {
