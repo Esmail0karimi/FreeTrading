@@ -115,6 +115,8 @@ export class App {
   private loadSeq = 0;
   private saveTimer: number | null = null;
   private lastPrices = new Map<string, number>();
+  /** Outlier samples (>2% jump) awaiting confirmation from the next sample. */
+  private pendingJumps = new Map<string, number>();
   private alertRestPoll: number | null = null;
   private wlBody: HTMLElement | undefined;
   private favoriteToolsEl: HTMLElement | undefined;
@@ -1315,30 +1317,36 @@ export class App {
     try {
       const inCloud = await readArcusLevels(uid);
       let consumed = false;
-      for (const a of this.st.alerts) {
-        if (!a.active) continue;
-        if (!this.pushedBefore.has(a.id) && !this.inPageShown.has(a.id)) continue; // fresh, never pushed
-        const enabled = inCloud.get(a.id);
-        if (enabled === true) {
-          this.missingSince.delete(a.id);
-          continue; // still armed in the cloud
-        }
-        if (enabled === false) {
-          // present but disabled: the phone fired it — consume immediately
-        } else {
-          // missing from the cloud: require 30s of absence before consuming, so a
-          // stale write from another tab/session cannot silently eat a live alert
-          const since = this.missingSince.get(a.id);
-          if (since === undefined || Date.now() - since < 30_000) {
-            this.missingSince.set(a.id, since ?? Date.now());
-            continue;
+      if (inCloud.size === 0) {
+        // An empty read is suspicious (server restart / transient Firebase failure) —
+        // never mass-consume live alerts because of one bad read.
+        console.warn('arcus reconcile: empty levels read — skipping consumption');
+      } else {
+        for (const a of this.st.alerts) {
+          if (!a.active) continue;
+          if (!this.pushedBefore.has(a.id) && !this.inPageShown.has(a.id)) continue; // fresh, never pushed
+          const enabled = inCloud.get(a.id);
+          if (enabled === true) {
+            this.missingSince.delete(a.id);
+            continue; // still armed in the cloud
           }
+          if (enabled === false) {
+            // present but disabled: the phone fired it — consume immediately
+          } else {
+            // missing from the cloud: require 30s of absence before consuming, so a
+            // stale write from another tab/session cannot silently eat a live alert
+            const since = this.missingSince.get(a.id);
+            if (since === undefined || Date.now() - since < 30_000) {
+              this.missingSince.set(a.id, since ?? Date.now());
+              continue;
+            }
+          }
+          a.active = false;
+          a.triggeredAt = a.triggeredAt ?? Date.now();
+          this.clearOneShotTimer(a.id);
+          this.missingSince.delete(a.id);
+          consumed = true;
         }
-        a.active = false;
-        a.triggeredAt = a.triggeredAt ?? Date.now();
-        this.clearOneShotTimer(a.id);
-        this.missingSince.delete(a.id);
-        consumed = true;
       }
       if (consumed) {
         this.save();
@@ -1540,14 +1548,35 @@ export class App {
   }
 
   private checkAlerts(symbol: string, price: number) {
+    if (!Number.isFinite(price) || price <= 0) return;
     const prev = this.lastPrices.get(symbol);
+    if (prev === undefined) {
+      this.lastPrices.set(symbol, price);
+      return;
+    }
+    // Price comes from up to three sources (live bars, live ticker, the 2s REST poll which
+    // can fall back to a snapshot). One stale/off-source sample must never fire alerts: a
+    // >2% jump is only adopted when the very next sample confirms it.
+    if (Math.abs(price - prev) / prev > 0.02) {
+      const pend = this.pendingJumps.get(symbol);
+      if (pend === undefined || Math.abs(price - pend) / pend > 0.02) {
+        this.pendingJumps.set(symbol, price);
+        return;
+      }
+      this.pendingJumps.delete(symbol);
+    } else {
+      this.pendingJumps.delete(symbol);
+    }
     this.lastPrices.set(symbol, price);
-    if (prev === undefined) return;
+    this.fireCrossings(symbol, prev, price);
+  }
+
+  private fireCrossings(symbol: string, from: number, to: number) {
     let changed = false;
     for (const a of this.st.alerts) {
       if (!a.active || a.symbol !== symbol) continue;
-      const crossedUp = prev < a.price && price >= a.price;
-      const crossedDown = prev > a.price && price <= a.price;
+      const crossedUp = from < a.price && to >= a.price;
+      const crossedDown = from > a.price && to <= a.price;
       const hit = a.cond === 'above' ? crossedUp : a.cond === 'below' ? crossedDown : crossedUp || crossedDown;
       if (!hit) continue;
       if (a.once) {
