@@ -117,6 +117,8 @@ export class App {
   private lastPrices = new Map<string, number>();
   /** Outlier samples (>2% jump) awaiting confirmation from the next sample. */
   private pendingJumps = new Map<string, number>();
+  /** Last live (WebSocket) sample time per symbol — REST samples yield to it while fresh. */
+  private wsLast = new Map<string, number>();
   private alertRestPoll: number | null = null;
   private wlBody: HTMLElement | undefined;
   private favoriteToolsEl: HTMLElement | undefined;
@@ -993,7 +995,7 @@ export class App {
       if (seq !== this.loadSeq) return;
       this.chart.update(bar);
       document.title = `${base}${quote} ${fmtPrice(bar.close)} · FreeTrading`;
-      this.checkAlerts(symbol, bar.close);
+      this.checkAlerts(symbol, bar.close, 'ws');
     });
     this.renderFeedBadge();
     this.syncHideButtons();
@@ -1054,7 +1056,7 @@ export class App {
         const ft: FeedTicker = { ...t, id, ex: parseSym(id).ex, changePct: dp ?? t.changePct };
         this.tickers.set(id, ft);
         updateWatchRow(this.wlBody, ft);
-        this.checkAlerts(id, t.last);
+        this.checkAlerts(id, t.last, 'ws');
         if (id === this.st.symbol && this.rightTab === 'info' && this.st.rightPanel) {
           const p = this.el.right.querySelector('.info-price');
           if (p) {
@@ -1512,7 +1514,7 @@ export class App {
       for (const s of syms) {
         try {
           const p = await this.feed.price(s);
-          if (Number.isFinite(p) && p > 0) this.checkAlerts(s, p);
+          if (Number.isFinite(p) && p > 0) this.checkAlerts(s, p, 'rest');
         } catch { /* ignore */ }
       }
     }, 2000);
@@ -1547,16 +1549,20 @@ export class App {
     if (t !== undefined) { clearTimeout(t); this.oneShotTimers.delete(id); }
   }
 
-  private checkAlerts(symbol: string, price: number) {
+  private checkAlerts(symbol: string, price: number, source: 'ws' | 'rest' = 'ws') {
     if (!Number.isFinite(price) || price <= 0) return;
+    if (source === 'ws') this.wsLast.set(symbol, Date.now());
+    // While the live WebSocket is flowing, the REST poll (which can fall back to a stale
+    // snapshot price) must not touch the crossing state at all — mixing sources is what
+    // causes phantom crossings. REST only takes over once WS has been silent for a while.
+    if (source === 'rest' && this.isWsFresh(symbol)) return;
     const prev = this.lastPrices.get(symbol);
     if (prev === undefined) {
       this.lastPrices.set(symbol, price);
       return;
     }
-    // Price comes from up to three sources (live bars, live ticker, the 2s REST poll which
-    // can fall back to a snapshot). One stale/off-source sample must never fire alerts: a
-    // >2% jump is only adopted when the very next sample confirms it.
+    // Even from the trusted stream, a >2% jump is only adopted when the very next sample
+    // confirms it — a single bad tick must never fire every alert in its path.
     if (Math.abs(price - prev) / prev > 0.02) {
       const pend = this.pendingJumps.get(symbol);
       if (pend === undefined || Math.abs(price - pend) / pend > 0.02) {
@@ -1569,6 +1575,12 @@ export class App {
     }
     this.lastPrices.set(symbol, price);
     this.fireCrossings(symbol, prev, price);
+  }
+
+  /** True when a live (WebSocket) sample arrived for this symbol within the last 15s. */
+  private isWsFresh(symbol: string): boolean {
+    const t = this.wsLast.get(symbol);
+    return t !== undefined && Date.now() - t < 15_000;
   }
 
   private fireCrossings(symbol: string, from: number, to: number) {
