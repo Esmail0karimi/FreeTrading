@@ -2,6 +2,8 @@ import type { Bar, Ticker } from '../types';
 import { fetchJson, type BarListener, type Exchange, type TickerListener } from './exchange';
 
 const REST = ['https://api.arcus.xyz'];
+/** Live price feed (primary source): the exchange's own WebSocket, same as the qfex app. */
+const WS = 'wss://api.arcus.xyz/v1/ws';
 
 /** Timeframes supported by arcus.xyz (6h and 1M are not). */
 const INTERVAL_MAP: Record<string, string> = {
@@ -41,10 +43,25 @@ interface RawMarket {
   low24h: string;
 }
 
+const sleep = (ms: number) => new Promise<void>((r) => window.setTimeout(r, ms));
+
+/* Shared candle rate-limit state (one cooldown for the whole page): the server answers
+   429 with "slow down" — we wait it out and retry, the same way the qfex app does. */
+let candleRateUntil = 0;
+let candleRateDelay = 1000;
+
+const parseCandles = (rows: RawCandle[] | undefined): Bar[] =>
+  (rows ?? [])
+    .map((c) => ({ time: Math.round(c.openTime / 1000), open: +c.open, high: +c.high, low: +c.low, close: +c.close, volume: +c.volume }))
+    .filter((b) => [b.time, b.open, b.high, b.low, b.close].every(Number.isFinite) && b.time > 0)
+    .sort((a, b) => a.time - b.time)
+    .filter((b, i, a) => i === 0 || b.time > a[i - 1].time);
+
 /**
- * Arcus (arcus.xyz) perps via REST only — there is no public WebSocket, so
- * "subscriptions" are lightweight polls on port 443 (which works even when
- * exchange WebSocket ports are blocked).
+ * Arcus (arcus.xyz) perps. Primary live feed is the exchange WebSocket
+ * (wss://api.arcus.xyz/v1/ws, channel "oraclePrices") with exponential-backoff
+ * reconnect; REST polls (markets / candles) stay as the fallback for when the
+ * WebSocket is blocked.
  */
 export class ArcusExchange implements Exchange {
   readonly id = 'ARCUS' as const;
@@ -57,22 +74,58 @@ export class ArcusExchange implements Exchange {
   private markets: RawMarket[] = [];
   private marketsAt = 0;
 
+  /* live WebSocket state */
+  private ws: WebSocket | null = null;
+  private wsOpen = false;
+  private wsAt = 0;
+  private wsRetry = 1000;
+  private wsTimer: number | null = null;
+  /** Latest WS price per symbol — used when the REST markets list is unreachable. */
+  private wsLast = new Map<string, { p: number; pct: number }>();
+
   supports(interval: string) {
     return interval in INTERVAL_MAP;
   }
 
   connected() {
-    return true; // REST polling — no persistent socket to track
+    if (this.wsOpen && Date.now() - this.wsAt < 30_000) return true;
+    return this.markets.length > 0 && Date.now() - this.marketsAt < 120_000;
   }
 
-  async history(sym: string, interval: string, limit: number, endTime?: number): Promise<Bar[]> {
+  async history(sym: string, interval: string, limit: number, endTime?: number, onQuick?: (bars: Bar[]) => void): Promise<Bar[]> {
     const iv = INTERVAL_MAP[interval] ?? '1h';
     const to = (endTime ?? Date.now()) * 1000; // ms → µs
-    const q = `/v1/candles?market=${encodeURIComponent(sym)}&timeframe=${iv}&to=${to}&countback=${Math.min(limit, 1000)}`;
-    const raw = await fetchJson<{ candles: RawCandle[] }>(REST, q, 15000);
-    return raw.candles
-      .map((c) => ({ time: Math.round(c.openTime / 1000), open: +c.open, high: +c.high, low: +c.low, close: +c.close, volume: +c.volume }))
-      .sort((a, b) => a.time - b.time);
+    let fast: Bar[] = [];
+    // Fast phase (qfex-style): a small request first so the chart appears quickly; the
+    // full history follows. Skipped when paging backwards (loadOlder).
+    if (!endTime && onQuick) {
+      try {
+        const q = await fetchJson<{ candles: RawCandle[] }>(REST, `/v1/candles?market=${encodeURIComponent(sym)}&timeframe=${iv}&to=${to}&countback=250`, 15000);
+        fast = parseCandles(q.candles);
+        if (fast.length) onQuick(fast);
+      } catch { /* the full load below retries */ }
+    }
+    let lastErr: unknown = new Error('no data');
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const wait = candleRateUntil - Date.now();
+      if (wait > 0) await sleep(wait);
+      try {
+        const raw = await fetchJson<{ candles: RawCandle[] }>(REST, `/v1/candles?market=${encodeURIComponent(sym)}&timeframe=${iv}&to=${to}&countback=${Math.min(limit, 1000)}`, 15000);
+        const bars = parseCandles(raw.candles);
+        if (bars.length) return bars;
+        lastErr = new Error('empty candles');
+      } catch (e) {
+        lastErr = e;
+        if (String((e as Error)?.message ?? '').includes('429')) {
+          candleRateUntil = Date.now() + candleRateDelay;
+          candleRateDelay = Math.min(candleRateDelay * 2, 180_000);
+          continue;
+        }
+      }
+      if (attempt < 2) await sleep(800 * 2 ** attempt);
+    }
+    if (fast.length) return fast; // a partial chart is better than "No data"
+    throw lastErr;
   }
 
   async tickers(): Promise<Ticker[]> {
@@ -84,6 +137,8 @@ export class ArcusExchange implements Exchange {
   }
 
   async price(sym: string): Promise<number> {
+    const w = this.wsLast.get(sym.toUpperCase());
+    if (w && Date.now() - this.wsAt < 30_000) return w.p;
     const obj = await fetchJson<Record<string, { marketDisplayName?: string; markPrice?: string; oraclePrice?: string }>>(REST, '/v1/prices', 5000);
     for (const key of Object.keys(obj)) {
       const o = obj[key];
@@ -134,15 +189,130 @@ export class ArcusExchange implements Exchange {
       this.tickCbs.set(sym, set);
     }
     set.add(cb);
+    this.ensureWs();
     this.ensureTickLoop();
     void this.pushTicker(sym);
     return () => {
       const s = this.tickCbs.get(sym);
       if (!s) return;
       s.delete(cb);
-      if (!s.size) this.tickCbs.delete(sym);
-      if (!this.tickCbs.size) this.stopTickLoop();
+      if (!s.size) {
+        this.tickCbs.delete(sym);
+        this.wsLast.delete(sym.toUpperCase());
+      }
+      if (!this.tickCbs.size) {
+        this.stopTickLoop();
+        this.stopWs();
+      }
     };
+  }
+
+  /* ---------- live WebSocket (primary) ---------- */
+
+  private ensureWs() {
+    if (this.ws || this.wsTimer !== null) return;
+    this.connectWs();
+  }
+
+  private stopWs() {
+    if (this.wsTimer !== null) {
+      clearTimeout(this.wsTimer);
+      this.wsTimer = null;
+    }
+    const s = this.ws;
+    this.ws = null;
+    const was = this.wsOpen;
+    this.wsOpen = false;
+    if (s) {
+      s.onopen = null;
+      s.onmessage = null;
+      s.onclose = null;
+      s.onerror = null;
+      try { s.close(); } catch { /* already gone */ }
+    }
+    if (was) this.onStateChange?.();
+  }
+
+  private connectWs() {
+    let sock: WebSocket;
+    try {
+      sock = new WebSocket(WS);
+    } catch {
+      this.scheduleWs();
+      return;
+    }
+    this.ws = sock;
+    const kill = window.setTimeout(() => { try { sock.close(); } catch { /* ignore */ } }, 10_000);
+    sock.onopen = () => {
+      clearTimeout(kill);
+      this.wsRetry = 1000;
+      this.wsOpen = true;
+      this.wsAt = Date.now();
+      sock.send(JSON.stringify({ type: 'subscribe', channel: 'oraclePrices' }));
+      this.onStateChange?.();
+      void this.marketsList(true);
+    };
+    sock.onmessage = (e) => this.onWsMessage(e.data);
+    sock.onerror = () => { /* onclose follows */ };
+    sock.onclose = () => {
+      clearTimeout(kill);
+      if (this.ws === sock) this.ws = null;
+      const was = this.wsOpen;
+      this.wsOpen = false;
+      if (was) this.onStateChange?.();
+      this.scheduleWs();
+    };
+  }
+
+  private scheduleWs() {
+    if (this.wsTimer !== null || this.tickCbs.size === 0) return;
+    this.wsTimer = window.setTimeout(() => {
+      this.wsTimer = null;
+      this.connectWs();
+    }, this.wsRetry);
+    this.wsRetry = Math.min(this.wsRetry * 2, 30_000);
+  }
+
+  private onWsMessage(data: unknown) {
+    let m: any;
+    try { m = JSON.parse(String(data)); } catch { return; }
+    if (!m || typeof m !== 'object') return;
+    if (m?.type === 'error' || Number(m?.status) >= 400) return;
+    if (m.channel === 'markets') {
+      void this.marketsList(true);
+      return;
+    }
+    if (m.channel === 'oraclePrices' && m.contents && Array.isArray(m.contents.prices)) {
+      this.wsAt = Date.now();
+      this.applyWsPrices(m.contents.prices);
+    }
+  }
+
+  private applyWsPrices(items: any[]) {
+    for (const it of items) {
+      const name = String(it?.marketDisplayName ?? '').toUpperCase();
+      const p = +(it?.markPrice ?? it?.price);
+      if (!name || !Number.isFinite(p) || p <= 0) continue;
+      const prevPct = this.wsLast.get(name)?.pct ?? 0;
+      // WS sends change24h as a percent (e.g. -8.04); the REST field is a fraction (-0.0804).
+      const pct = Number.isFinite(+it?.change24h) ? +it.change24h : prevPct;
+      this.wsLast.set(name, { p, pct });
+      const m = this.markets.find((x) => x.marketDisplayName === name);
+      if (m) {
+        m.markPrice = String(p);
+        if (Number.isFinite(+it?.change24h)) m.priceChange24h = String(+it.change24h / 100);
+      }
+    }
+    for (const [sym, set] of this.tickCbs) {
+      const m = this.markets.find((x) => x.marketDisplayName === sym);
+      if (m) {
+        const t = this.toTicker(m);
+        if (t) set.forEach((cb) => cb(t));
+        continue;
+      }
+      const w = this.wsLast.get(sym.toUpperCase());
+      if (w) set.forEach((cb) => cb({ symbol: sym, last: w.p, change: w.p * (w.pct / 100), changePct: w.pct, high: w.p, low: w.p, volume: 0, quoteVolume: 0 }));
+    }
   }
 
   /* ---------- internals ---------- */
@@ -170,6 +340,7 @@ export class ArcusExchange implements Exchange {
       const raw = await fetchJson<{ markets: RawMarket[] } | RawMarket[]>(REST, '/v1/markets', 15000);
       this.markets = Array.isArray(raw) ? raw : raw.markets ?? [];
       this.marketsAt = Date.now();
+      this.onStateChange?.();
     } catch { /* keep stale list */ }
     return this.markets;
   }
@@ -177,9 +348,13 @@ export class ArcusExchange implements Exchange {
   private async pushTicker(sym: string) {
     if (!this.markets.length) await this.marketsList();
     const m = this.markets.find((x) => x.marketDisplayName === sym);
-    if (!m) return;
-    const t = this.toTicker(m);
-    if (t) this.tickCbs.get(sym)?.forEach((cb) => cb(t));
+    if (m) {
+      const t = this.toTicker(m);
+      if (t) this.tickCbs.get(sym)?.forEach((cb) => cb(t));
+      return;
+    }
+    const w = this.wsLast.get(sym.toUpperCase());
+    if (w) this.tickCbs.get(sym)?.forEach((cb) => cb({ symbol: sym, last: w.p, change: w.p * (w.pct / 100), changePct: w.pct, high: w.p, low: w.p, volume: 0, quoteVolume: 0 }));
   }
 
   private ensureTickLoop() {
@@ -188,9 +363,13 @@ export class ArcusExchange implements Exchange {
       void this.marketsList().then(() => {
         for (const [sym, set] of this.tickCbs) {
           const m = this.markets.find((x) => x.marketDisplayName === sym);
-          if (!m) continue;
-          const t = this.toTicker(m);
-          if (t) set.forEach((cb) => cb(t));
+          if (m) {
+            const t = this.toTicker(m);
+            if (t) set.forEach((cb) => cb(t));
+            continue;
+          }
+          const w = this.wsLast.get(sym.toUpperCase());
+          if (w) set.forEach((cb) => cb({ symbol: sym, last: w.p, change: w.p * (w.pct / 100), changePct: w.pct, high: w.p, low: w.p, volume: 0, quoteVolume: 0 }));
         }
       }).catch(() => {});
     };

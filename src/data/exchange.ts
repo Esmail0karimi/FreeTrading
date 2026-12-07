@@ -48,7 +48,8 @@ export interface Exchange {
   readonly name: string;
   /** Interval values this exchange supports (subset of INTERVALS) */
   supports(interval: string): boolean;
-  history(sym: string, interval: string, limit: number, endTime?: number): Promise<Bar[]>;
+  /** Optional fast phase: a recent window of bars before the full history is ready. */
+  history(sym: string, interval: string, limit: number, endTime?: number, onQuick?: (bars: Bar[]) => void): Promise<Bar[]>;
   tickers(): Promise<Ticker[]>;
   /** Single current price via REST (port 443) — used as a live fallback when the WebSocket is blocked. */
   price(sym: string): Promise<number>;

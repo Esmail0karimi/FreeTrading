@@ -3,7 +3,7 @@ import { INDICATORS, indicatorDef } from './engine/indicators';
 import { TOOL_NAMES, type Drawing, type ToolId } from './engine/drawings';
 import { MarketFeed, type FeedTicker } from './data/feed';
 import { pairLabel, parseSym, symId } from './data/exchange';
-import { INTERVALS, intervalLabel, intervalMs, type ChartType } from './types';
+import { INTERVALS, intervalLabel, intervalMs, type Bar, type ChartType } from './types';
 import { icon } from './ui/icons';
 import { closeMenu, exBadge, fmtPct, fmtPrice, h, openContextMenu, openMenu, openModal, toast, type MenuItem } from './ui/dom';
 import { openChartSettings, openIndicatorSettings } from './ui/settings';
@@ -962,13 +962,6 @@ export class App {
     this.unsubBars?.();
     this.unsubBars = null;
     this.el.chartArea.classList.add('loading');
-    const bars = await this.feed.history(symbol, interval, 1000);
-    if (seq !== this.loadSeq) return;
-    this.el.chartArea.classList.remove('loading');
-    if (!bars.length) {
-      toast(`No data for ${symbol}`);
-      return;
-    }
     if (restoreState) {
       // indicators, style and canvas settings are GLOBAL (shared by every symbol);
       // drawings (price annotations) are per-symbol.
@@ -986,20 +979,39 @@ export class App {
       if (!glob && !per) this.chart.addIndicator('ema', { length: 50 }, false);
     }
     const { base, quote, ex } = pairLabel(symbol);
-    this.chart.setWatermark(`${base}${quote}, ${intervalLabel(interval)}`, `${base} / ${quote} · ${intervalLabel(interval)} · ${this.feed.exchange(ex).name}`);
-    this.chart.setData(bars, intervalMs(interval), resetView);
-    if (this.st.chartView) this.chart.setView(this.st.chartView);
-    this.syncAlertLines();
-    document.title = `${base}${quote} ${fmtPrice(bars[bars.length - 1].close)} · FreeTrading`;
+    const render = (bars: Bar[], final: boolean) => {
+      if (seq !== this.loadSeq) return;
+      this.el.chartArea.classList.remove('loading');
+      this.chart.setWatermark(`${base}${quote}, ${intervalLabel(interval)}`, `${base} / ${quote} · ${intervalLabel(interval)} · ${this.feed.exchange(ex).name}`);
+      this.chart.setData(bars, intervalMs(interval), resetView);
+      if (final && this.st.chartView) this.chart.setView(this.st.chartView);
+      this.syncAlertLines();
+      document.title = `${base}${quote} ${fmtPrice(bars[bars.length - 1].close)} · FreeTrading`;
+      this.startBarSub(seq, symbol, interval, base, quote);
+    };
+    // Fast phase: the exchange can push a recent window first so the chart appears
+    // immediately while the full history (with retries) loads in the background.
+    const bars = await this.feed.history(symbol, interval, 1000, undefined, (quick) => render(quick, false));
+    if (seq !== this.loadSeq) return;
+    if (!bars.length) {
+      toast(`No data for ${symbol}`);
+      return;
+    }
+    render(bars, true);
+    this.renderFeedBadge();
+    this.syncHideButtons();
+    if (this.rightTab === 'info') this.buildRightPanel();
+  }
+
+  /** Live bar updates; started once per symbol load (by the fast phase or the full load). */
+  private startBarSub(seq: number, symbol: string, interval: string, base: string, quote: string) {
+    if (this.unsubBars) return;
     this.unsubBars = this.feed.subscribeBars(symbol, interval, (bar) => {
       if (seq !== this.loadSeq) return;
       this.chart.update(bar);
       document.title = `${base}${quote} ${fmtPrice(bar.close)} · FreeTrading`;
       this.checkAlerts(symbol, bar.close, 'ws');
     });
-    this.renderFeedBadge();
-    this.syncHideButtons();
-    if (this.rightTab === 'info') this.buildRightPanel();
   }
 
   private async loadOlder(firstTime: number) {

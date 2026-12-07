@@ -57,10 +57,10 @@ export class MarketFeed {
 
   /* ---------- history ---------- */
 
-  async history(id: string, interval: string, limit = 1000, endTime?: number): Promise<Bar[]> {
+  async history(id: string, interval: string, limit = 1000, endTime?: number, onQuick?: (bars: Bar[]) => void): Promise<Bar[]> {
     const { ex, sym } = parseSym(id);
     try {
-      return await this.exchanges[ex].history(sym, interval, limit, endTime);
+      return await this.exchanges[ex].history(sym, interval, limit, endTime, onQuick);
     } catch (e) {
       console.warn(`${ex} history failed`, e);
       return [];
