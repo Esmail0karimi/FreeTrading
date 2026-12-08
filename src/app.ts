@@ -1082,12 +1082,16 @@ export class App {
 
   /* ---------- persistence ---------- */
 
+  /** When this tab last changed the chart (0 = untouched since load). */
+  private chartDirtyAt = 0;
+
   private save() {
     if (this.detached) return; // a News/Agent window must not overwrite the main window's state
     if (this.saveTimer !== null) clearTimeout(this.saveTimer);
     this.saveTimer = window.setTimeout(() => {
       this.saveTimer = null;
       try {
+        this.mergeChartStateFromDisk();
         localStorage.setItem(STORE_KEY, JSON.stringify(this.st));
       } catch (e) {
         console.warn('save failed', e);
@@ -1100,21 +1104,43 @@ export class App {
     if (this.saveTimer !== null) clearTimeout(this.saveTimer);
     this.saveTimer = null;
     try {
-      if (this.chart) {
+      // Only rewrite the chart entries if this tab actually changed the chart — a tab that
+      // never touched it must not stamp over a newer copy written by another tab.
+      if (this.chart && this.chartDirtyAt > 0) {
         const state = this.chart.getState();
-        this.st.charts[this.st.symbol] = state;
-        this.st.charts['*'] = { drawings: [], indicators: state.indicators, style: state.style, drawingStyles: state.drawingStyles, allIndsHidden: state.allIndsHidden, logScale: state.logScale, showVolume: state.showVolume };
+        this.st.charts[this.st.symbol] = { ...state, savedAt: this.chartDirtyAt };
+        this.st.charts['*'] = { drawings: [], indicators: state.indicators, style: state.style, drawingStyles: state.drawingStyles, allIndsHidden: state.allIndsHidden, logScale: state.logScale, showVolume: state.showVolume, savedAt: this.chartDirtyAt };
       }
+      this.mergeChartStateFromDisk();
       localStorage.setItem(STORE_KEY, JSON.stringify(this.st));
     } catch (e) {
       console.warn('save failed', e);
     }
   }
 
+  /**
+   * Chart entries carry a savedAt stamp: a stale tab/window (one left open from before)
+   * must not wipe a newer tab's chart settings/drawings when it saves. Per entry, the
+   * most recently written copy wins.
+   */
+  private mergeChartStateFromDisk() {
+    try {
+      const raw = localStorage.getItem(STORE_KEY);
+      if (!raw) return;
+      const disk = JSON.parse(raw) as { charts?: Record<string, ChartState> };
+      if (!disk.charts) return;
+      for (const [k, v] of Object.entries(disk.charts)) {
+        if (!v) continue;
+        if ((v.savedAt ?? 0) > (this.st.charts[k]?.savedAt ?? 0)) this.st.charts[k] = v;
+      }
+    } catch { /* unreadable disk copy — keep the in-memory state */ }
+  }
+
   private persistChart() {
     const s = this.chart.getState();
-    this.st.charts[this.st.symbol] = s;
-    this.st.charts['*'] = { drawings: [], indicators: s.indicators, style: s.style, drawingStyles: s.drawingStyles, allIndsHidden: s.allIndsHidden, logScale: s.logScale, showVolume: s.showVolume };
+    this.chartDirtyAt = Date.now();
+    this.st.charts[this.st.symbol] = { ...s, savedAt: this.chartDirtyAt };
+    this.st.charts['*'] = { drawings: [], indicators: s.indicators, style: s.style, drawingStyles: s.drawingStyles, allIndsHidden: s.allIndsHidden, logScale: s.logScale, showVolume: s.showVolume, savedAt: this.chartDirtyAt };
     this.save();
   }
 

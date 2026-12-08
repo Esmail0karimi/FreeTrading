@@ -109,6 +109,8 @@ export interface ChartState {
   allIndsHidden?: boolean;
   logScale?: boolean;
   showVolume?: boolean;
+  /** when this entry was last written (multi-tab conflict resolution) */
+  savedAt?: number;
 }
 
 export interface ContextInfo {
