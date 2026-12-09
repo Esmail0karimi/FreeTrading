@@ -33,11 +33,40 @@ export class BinanceExchange implements Exchange {
     return this.sock.isOpen();
   }
 
-  async history(sym: string, interval: string, limit: number, endTime?: number): Promise<Bar[]> {
+  async history(sym: string, interval: string, limit: number, endTime?: number, onQuick?: (bars: Bar[]) => void, onMore?: (bars: Bar[]) => void): Promise<Bar[]> {
     const iv = INTERVAL_MAP[interval] ?? '1h';
-    const q = `/api/v3/klines?symbol=${sym}&interval=${iv}&limit=${Math.min(limit, 1000)}` + (endTime ? `&endTime=${endTime}` : '');
-    const raw = await fetchJson<RawKline[]>(REST, q);
-    return raw.map((k) => ({ time: k[0], open: +k[1], high: +k[2], low: +k[3], close: +k[4], volume: +k[5] }));
+    const toBars = (raw: RawKline[]): Bar[] =>
+      raw.map((k) => ({ time: k[0], open: +k[1], high: +k[2], low: +k[3], close: +k[4], volume: +k[5] }));
+    // Finite limit (agent scanner, day-change): a single request, exactly like before.
+    if (limit !== Infinity) {
+      const q = `/api/v3/klines?symbol=${sym}&interval=${iv}&limit=${Math.min(limit, 1000)}` + (endTime ? `&endTime=${endTime}` : '');
+      const raw = await fetchJson<RawKline[]>(REST, q);
+      return toBars(raw);
+    }
+    // Full history: 250-candle fast page first, then 1000-candle pages backward.
+    // Every later page is handed to `onMore` so the chart grows while it loads.
+    const all: Bar[] = [];
+    let cursor: number | undefined = endTime; // ms; undefined → newest window
+    let pages = 0;
+    const MAX_PAGES = 60; // ~60k candles cap
+    while (pages < MAX_PAGES) {
+      pages++;
+      const pageSize = pages === 1 ? 250 : 1000;
+      const q = `/api/v3/klines?symbol=${sym}&interval=${iv}&limit=${pageSize}` + (cursor ? `&endTime=${cursor}` : '');
+      const raw = await fetchJson<RawKline[]>(REST, q);
+      if (!raw.length) break;
+      const bars = toBars(raw);
+      all.push(...bars);
+      if (pages === 1) {
+        if (onQuick && bars.length) onQuick([...bars]);
+      } else if (onMore && bars.length) {
+        onMore([...bars]);
+      }
+      if (raw.length < pageSize) break; // the source is exhausted
+      cursor = bars[0].time - 1; // ascending order → bars[0] is this page's oldest candle
+    }
+    all.sort((a, b) => a.time - b.time);
+    return all;
   }
 
   async tickers(): Promise<Ticker[]> {

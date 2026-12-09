@@ -92,12 +92,13 @@ export class ArcusExchange implements Exchange {
     return this.markets.length > 0 && Date.now() - this.marketsAt < 120_000;
   }
 
-  async history(sym: string, interval: string, limit: number, endTime?: number, onQuick?: (bars: Bar[]) => void): Promise<Bar[]> {
+  async history(sym: string, interval: string, limit: number, endTime?: number, onQuick?: (bars: Bar[]) => void, onMore?: (bars: Bar[]) => void): Promise<Bar[]> {
     const iv = INTERVAL_MAP[interval] ?? '1h';
     const to = (endTime ?? Date.now()) * 1000; // ms → µs
+
     let fast: Bar[] = [];
     // Fast phase (qfex-style): a small request first so the chart appears quickly; the
-    // full history follows. Skipped when paging backwards (loadOlder).
+    // full history follows in the background. Skipped when paging backwards (loadOlder).
     if (!endTime && onQuick) {
       try {
         const q = await fetchJson<{ candles: RawCandle[] }>(REST, `/v1/candles?market=${encodeURIComponent(sym)}&timeframe=${iv}&to=${to}&countback=250`, 15000);
@@ -105,15 +106,26 @@ export class ArcusExchange implements Exchange {
         if (fast.length) onQuick(fast);
       } catch { /* the full load below retries */ }
     }
+
+    // Full history: page backward until the source is exhausted, respecting 429 cooldowns.
+    // Every page after the fast window is handed to `onMore` so the chart grows as it loads.
+    const all = new Map<number, Bar>();
+    for (const b of fast) all.set(b.time, b);
+    let cursorMs = fast.length ? fast[0].time - 1 : (endTime ?? Date.now()); // ms
+    let pages = 0;
     let lastErr: unknown = new Error('no data');
-    for (let attempt = 0; attempt < 3; attempt++) {
+    let quickSent = fast.length > 0;
+    const MAX_PAGES = 60; // ~60k candles cap
+    const remaining = limit; // Infinity → fetch everything available
+    while (cursorMs > 0 && pages < MAX_PAGES) {
+      pages++;
       const wait = candleRateUntil - Date.now();
       if (wait > 0) await sleep(wait);
+      const pageSize = Math.min(1000, remaining);
+      let rows: RawCandle[] = [];
       try {
-        const raw = await fetchJson<{ candles: RawCandle[] }>(REST, `/v1/candles?market=${encodeURIComponent(sym)}&timeframe=${iv}&to=${to}&countback=${Math.min(limit, 1000)}`, 15000);
-        const bars = parseCandles(raw.candles);
-        if (bars.length) return bars;
-        lastErr = new Error('empty candles');
+        const raw = await fetchJson<{ candles: RawCandle[] }>(REST, `/v1/candles?market=${encodeURIComponent(sym)}&timeframe=${iv}&to=${cursorMs * 1000}&countback=${pageSize}`, 15000);
+        rows = raw.candles ?? [];
       } catch (e) {
         lastErr = e;
         if (String((e as Error)?.message ?? '').includes('429')) {
@@ -121,11 +133,24 @@ export class ArcusExchange implements Exchange {
           candleRateDelay = Math.min(candleRateDelay * 2, 180_000);
           continue;
         }
+        break;
       }
-      if (attempt < 2) await sleep(800 * 2 ** attempt);
+      const bars = parseCandles(rows);
+      if (!bars.length) break;
+      for (const b of bars) all.set(b.time, b);
+      if (!quickSent) {
+        quickSent = true;
+        if (onQuick) onQuick(bars);
+      } else if (onMore) {
+        onMore(bars);
+      }
+      if (bars.length < pageSize || all.size >= limit) break;
+      cursorMs = bars[0].time - 1; // ms
     }
-    if (fast.length) return fast; // a partial chart is better than "No data"
-    throw lastErr;
+    const merged = Array.from(all.values()).sort((a, b) => a.time - b.time);
+    const result = limit === Infinity ? merged : merged.slice(0, limit);
+    if (result.length) return result;
+    throw lastErr ?? new Error('no data');
   }
 
   async tickers(): Promise<Ticker[]> {

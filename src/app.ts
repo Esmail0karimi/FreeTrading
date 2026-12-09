@@ -982,25 +982,38 @@ export class App {
       if (!glob && !per) this.chart.addIndicator('ema', { length: 50 }, false);
     }
     const { base, quote, ex } = pairLabel(symbol);
-    const render = (bars: Bar[], final: boolean) => {
-      if (seq !== this.loadSeq) return;
+    let rendered = false;
+    const render = (bars: Bar[]) => {
+      if (seq !== this.loadSeq || !bars.length) return;
+      rendered = true;
       this.el.chartArea.classList.remove('loading');
       this.chart.setWatermark(`${base}${quote}, ${intervalLabel(interval)}`, `${base} / ${quote} · ${intervalLabel(interval)} · ${this.feed.exchange(ex).name}`);
       this.chart.setData(bars, intervalMs(interval), resetView);
-      if (final && this.st.chartView) this.chart.setView(this.st.chartView);
+      if (this.st.chartView) this.chart.setView(this.st.chartView);
       this.syncAlertLines();
       document.title = `${base}${quote} ${fmtPrice(bars[bars.length - 1].close)} · FreeTrading`;
       this.startBarSub(seq, symbol, interval, base, quote);
     };
-    // Fast phase: the exchange can push a recent window first so the chart appears
-    // immediately while the full history (with retries) loads in the background.
-    const bars = await this.feed.history(symbol, interval, 1000, undefined, (quick) => render(quick, false));
+    // Fast phase: the exchange pushes a recent window first so the chart appears
+    // immediately; every older page is then appended as it arrives (progressive load).
+    const bars = await this.feed.history(
+      symbol,
+      interval,
+      Infinity,
+      undefined,
+      (quick) => render(quick),
+      (page) => {
+        if (seq !== this.loadSeq || !rendered) return;
+        this.chart.prependBars(page);
+      },
+    );
     if (seq !== this.loadSeq) return;
     if (!bars.length) {
       toast(`No data for ${symbol}`);
       return;
     }
-    render(bars, true);
+    if (!rendered) render(bars);
+    else document.title = `${base}${quote} ${fmtPrice(bars[bars.length - 1].close)} · FreeTrading`;
     this.renderFeedBadge();
     this.syncHideButtons();
     if (this.rightTab === 'info') this.buildRightPanel();
@@ -1019,7 +1032,8 @@ export class App {
 
   private async loadOlder(firstTime: number) {
     const seq = this.loadSeq;
-    const older = await this.feed.history(this.st.symbol, this.st.interval, 1000, firstTime - 1);
+    // Load every candle the source still has before `firstTime` (not just one page).
+    const older = await this.feed.history(this.st.symbol, this.st.interval, Infinity, firstTime - 1);
     if (seq !== this.loadSeq) return;
     if (!older.length) return; // live data unreachable right now — do not mark history exhausted, retry later
     this.chart.prependBars(older);
