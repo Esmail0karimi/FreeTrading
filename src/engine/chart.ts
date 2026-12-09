@@ -109,6 +109,10 @@ export interface ChartState {
   allIndsHidden?: boolean;
   logScale?: boolean;
   showVolume?: boolean;
+  /** Pane stretch preferences (indicator pane id → height fraction). */
+  indPaneStretches?: Record<string, number>;
+  /** Temporary state of togglePanesCollapsed (only while panes are collapsed). */
+  savedStretches?: Record<string, number> | null;
   /** when this entry was last written (multi-tab conflict resolution) */
   savedAt?: number;
 }
@@ -596,6 +600,8 @@ export class Chart {
       allIndsHidden: this.allIndsHidden,
       logScale: this.logScale,
       showVolume: this.showVolume,
+      indPaneStretches: this.indPaneStretches ? { ...this.indPaneStretches } : undefined,
+      savedStretches: this.savedStretches ? { ...this.savedStretches } : undefined,
     };
   }
 
@@ -604,11 +610,11 @@ export class Chart {
     this.drawings = (s.drawings ?? []).map((d) => ({ ...d, pts: d.pts.map((p) => ({ ...p })) }));
     this.style = { ...(s.style ?? {}) };
     this.drawingStyles = JSON.parse(JSON.stringify(s.drawingStyles ?? {}));
-    this.savedStretches = null;
+    this.savedStretches = s.savedStretches ? { ...s.savedStretches } : null;
     this.allIndsHidden = !!s.allIndsHidden;
     this.logScale = !!s.logScale;
     this.showVolume = s.showVolume ?? true;
-    this.indPaneStretches = null;
+    this.indPaneStretches = s.indPaneStretches ? { ...s.indPaneStretches } : null;
     if (this.allIndsHidden) this.panes.slice(1).forEach((p) => (p.stretch = 0));
     if (s.view) this.setView(s.view);
     this.panes.slice(1).forEach((p) => p.legend.remove());
@@ -627,7 +633,13 @@ export class Chart {
         fillVisible: i.fillVisible ?? true,
       };
       this.indicators.push(inst);
-      if (!def.overlay) this.panes.push(this.makePane(inst.uid, 1));
+      if (!def.overlay) {
+        const pane = this.makePane(inst.uid, 1);
+        const savedStretch = s.indPaneStretches?.[inst.uid];
+        if (savedStretch !== undefined && savedStretch > 0) pane.stretch = savedStretch;
+        if (this.allIndsHidden) pane.stretch = 0;
+        this.panes.push(pane);
+      }
       this.computeIndicator(inst);
     }
     this.selected = null;
@@ -2078,6 +2090,7 @@ export class Chart {
       }
       if (dr.kind === 'alert') this.onMoveAlert?.(dr.a.id, dr.a.price);
       if (dr.kind === 'drawBody' || dr.kind === 'drawAnchor') this.onChange?.();
+      if (dr.kind === 'separator') this.onChange?.();
       if (dr.kind === 'pan') this.onViewChange?.();
       this.drag = null;
       cv.style.cursor = 'crosshair';

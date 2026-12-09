@@ -190,6 +190,9 @@ export class App {
     this.chart.setVolumeVisible(this.st.showVolume);
     this.chart.setLogScale(this.st.logScale);
     this.chart.setChartType(this.st.chartType);
+    // From here on chart changes are the user's and may be persisted. Until this point the
+    // chart is empty/default — a persistChart() here would overwrite the saved state.
+    this.chartReady = true;
     this.bindHotkeys();
     this.loadSymbol(true);
     this.refreshTickers();
@@ -1084,6 +1087,8 @@ export class App {
 
   /** When this tab last changed the chart (0 = untouched since load). */
   private chartDirtyAt = 0;
+  /** False until the first saved chart state is restored; blocks startup clobbering. */
+  private chartReady = false;
 
   private save() {
     if (this.detached) return; // a News/Agent window must not overwrite the main window's state
@@ -1137,6 +1142,7 @@ export class App {
   }
 
   private persistChart() {
+    if (!this.chartReady) return; // startup: the saved state has not been restored yet
     const s = this.chart.getState();
     this.chartDirtyAt = Date.now();
     this.st.charts[this.st.symbol] = { ...s, savedAt: this.chartDirtyAt };
