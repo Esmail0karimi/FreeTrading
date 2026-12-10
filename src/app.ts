@@ -12,6 +12,7 @@ import { isSection, listItems, renderWatchlistPanel, SECTION, updateWatchRow, ty
 import { openSymbolSearch } from './ui/search';
 import { notify, playSound } from './ui/sound';
 import { onArcusAuthChanged, pushArcusLevels, readArcusLevels, readPhoneState, arcusSignOut, type User } from './ui/firebase';
+import { US_STOCKS } from './data/newsdata';
 import { openArcusLoginModal } from './ui/arcusLogin';
 import { News } from './ui/news';
 import { ReportHost } from './ui/report';
@@ -781,8 +782,17 @@ export class App {
   }
 
   private buildNewsPanel(rp: HTMLElement) {
+    // Bases the news calendar should cover: every watchlist symbol (any exchange),
+    // every symbol the feed knows (incl. all Arcus markets) and the built-in US stock list.
+    const tracked = new Set<string>(US_STOCKS);
+    for (const l of this.st.watchlists) {
+      for (const item of listItems(l, this.st.watchlists)) {
+        if (!isSection(item)) tracked.add(pairLabel(item).base);
+      }
+    }
+    for (const t of this.allSymbols) tracked.add(pairLabel(t.id).base);
     const n = News({
-      trackedBases: new Set<string>(),
+      trackedBases: tracked,
       onOpen: (base) => {
         const id = 'BINANCE:' + base + 'USDT';
         if (this.tickers.has(id)) this.setSymbol(id);

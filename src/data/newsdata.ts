@@ -24,6 +24,37 @@ export type NewsEv = {
 export type NewsResult = { list: NewsEv[]; status: { name: string; ok: boolean; note?: string; pending?: boolean }[]; at: number; rates?: Rates; hosted?: boolean };
 export type Rates = { yields: Record<string, number>; date: string; policy: number; hint: "cuts" | "hikes" | "hold"; hintText: string };
 
+/** Major US equities: the earnings calendar only shows symbols we "track". */
+export const US_STOCKS: string[] = [
+  // mega-cap tech
+  "AAPL", "MSFT", "NVDA", "AMZN", "GOOGL", "GOOG", "META", "TSLA", "AVGO", "ADBE", "CRM", "ORCL", "AMD",
+  "INTC", "QCOM", "TXN", "AMAT", "LRCX", "KLAC", "ASML", "MU", "MCHP", "NXPI", "ADI", "ON", "MPWR",
+  // software / internet
+  "NOW", "INTU", "IBM", "CSCO", "DELL", "HPQ", "HPE", "ANET", "GLW", "DDOG", "MDB", "NET", "TEAM", "WDAY",
+  "SNOW", "PLTR", "SHOP", "UBER", "PYPL", "SQ", "COIN", "PANW", "CRWD", "ZS", "ROKU", "TTD", "APP",
+  "PINS", "SNAP", "DASH", "RBLX", "U", "DKNG", "HOOD", "SOFI", "PATH", "SPOT", "BKNG", "ABNB", "EXPE",
+  // semis
+  "SWKS", "QRVO", "ENPH", "SEDG", "FSLR", "CRDO", "ARM", "SMCI",
+  // finance
+  "BRK.B", "BRK-B", "JPM", "BAC", "WFC", "GS", "MS", "C", "SCHW", "V", "MA", "AXP", "BLK", "BX", "KKR",
+  "APO", "TROW", "BEN", "AMT", "EQIX", "ICE", "SPGI", "MCO", "VIRT",
+  // healthcare
+  "LLY", "UNH", "JNJ", "ABBV", "MRK", "PFE", "TMO", "DHR", "BMY", "GILD", "AMGN", "VRTX", "REGN", "BIIB",
+  "ISRG", "SYK", "ABT", "MDT", "BSX", "EW", "ZTS", "CI", "HCA", "CVS", "MRNA", "BNTX",
+  // consumer
+  "WMT", "COST", "TGT", "HD", "LOW", "NKE", "SBUX", "MCD", "KO", "PEP", "PG", "CL", "KHC", "STZ",
+  "MO", "PM", "DLTR", "TJX", "ROST", "CMG", "YUM", "ORLY", "AZO", "LULU", "EL",
+  // energy / materials
+  "XOM", "CVX", "COP", "SLB", "OXY", "MPC", "VLO", "PSX", "NEM", "FCX", "NUE", "DOW", "LIN",
+  // industrial
+  "CAT", "DE", "GE", "HON", "UNP", "UPS", "BA", "LMT", "RTX", "ETN", "EMR", "ITW", "PH", "DOV", "GD",
+  "NOC", "PWR", "VRT",
+  // media / telecom
+  "DIS", "NFLX", "CMCSA", "T", "VZ", "TMUS", "WBD", "PARA",
+  // travel / auto / other
+  "DAL", "UAL", "AAL", "RCL", "CCL", "MAR", "HLT", "F", "GM", "RIVN", "LCID", "MELI", "NU", "SE",
+];
+
 const CK = "arcus.news.v1";
 const withTimeout = async (url: string, ms: number, signal?: AbortSignal) => {
   const ctl = new AbortController();
