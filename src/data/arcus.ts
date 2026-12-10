@@ -101,7 +101,7 @@ export class ArcusExchange implements Exchange {
     // full history follows in the background. Skipped when paging backwards (loadOlder).
     if (!endTime && onQuick) {
       try {
-        const q = await fetchJson<{ candles: RawCandle[] }>(REST, `/v1/candles?market=${encodeURIComponent(sym)}&timeframe=${iv}&to=${to}&countback=250`, 15000);
+        const q = await fetchJson<{ candles: RawCandle[] }>(REST, `/v1/candles?market=${encodeURIComponent(sym)}&timeframe=${iv}&to=${to}&countback=1000`, 15000);
         fast = parseCandles(q.candles);
         if (fast.length) onQuick(fast);
       } catch { /* the full load below retries */ }
@@ -115,7 +115,7 @@ export class ArcusExchange implements Exchange {
     let pages = 0;
     let lastErr: unknown = new Error('no data');
     let quickSent = fast.length > 0;
-    const MAX_PAGES = 60; // ~60k candles cap
+    const MAX_PAGES = 30; // ~30k candles cap - reduced for faster loading
     const remaining = limit; // Infinity → fetch everything available
     while (cursorMs > 0 && pages < MAX_PAGES) {
       pages++;

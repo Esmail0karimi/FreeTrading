@@ -43,15 +43,16 @@ export class BinanceExchange implements Exchange {
       const raw = await fetchJson<RawKline[]>(REST, q);
       return toBars(raw);
     }
-    // Full history: 250-candle fast page first, then 1000-candle pages backward.
+    // Full history: 1000-candle fast page first, then 1000-candle pages backward.
     // Every later page is handed to `onMore` so the chart grows while it loads.
     const all: Bar[] = [];
     let cursor: number | undefined = endTime; // ms; undefined → newest window
     let pages = 0;
-    const MAX_PAGES = 60; // ~60k candles cap
+    const MAX_PAGES = 30; // ~30k candles cap
     while (pages < MAX_PAGES) {
       pages++;
-      const pageSize = pages === 1 ? 250 : 1000;
+      // fast first page (1000) so the chart appears immediately, then 1000-candle pages
+      const pageSize = 1000;
       const q = `/api/v3/klines?symbol=${sym}&interval=${iv}&limit=${pageSize}` + (cursor ? `&endTime=${cursor}` : '');
       const raw = await fetchJson<RawKline[]>(REST, q);
       if (!raw.length) break;
@@ -62,7 +63,7 @@ export class BinanceExchange implements Exchange {
       } else if (onMore && bars.length) {
         onMore([...bars]);
       }
-      if (raw.length < pageSize) break; // the source is exhausted
+      if (raw.length < 1000) break; // the source is exhausted
       cursor = bars[0].time - 1; // ascending order → bars[0] is this page's oldest candle
     }
     all.sort((a, b) => a.time - b.time);
