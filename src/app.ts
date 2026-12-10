@@ -1696,7 +1696,7 @@ export class App {
 
   private openShortcuts() {
     const rows: [string, string][] = [
-      ['Any letter', 'Symbol search'], ['/', 'Indicators'], ['Right click', 'Context menu (colors, alerts, settings)'],
+      ['Any letter', 'Symbol search'], ['/', 'Indicators'], ['↑ / ↓', 'Previous / next watchlist symbol'], ['Right click', 'Context menu (colors, alerts, settings)'],
       ['Alt + T', 'Trend line'], ['Alt + H', 'Horizontal line'], ['Alt + V', 'Vertical line'], ['Alt + F', 'Fib retracement'],
       ['Alt + A', 'Create alert'], ['Alt + S', 'Snapshot'], ['Alt + R', 'Reset chart view'], ['Ctrl + Z / Ctrl + Y', 'Undo / Redo'],
       ['Delete', 'Remove selected drawing'], ['Esc', 'Cancel drawing / deselect'], ['+ / −', 'Zoom in / out'], ['Shift + F', 'Fullscreen'],
@@ -1754,6 +1754,14 @@ export class App {
         this.chart.zoom(1.25);
       } else if (k === '-') {
         this.chart.zoom(0.8);
+      } else if (k === 'ArrowUp' || k === 'ArrowDown') {
+        // navigate the active watchlist: ↑ previous symbol, ↓ next symbol
+        e.preventDefault();
+        const items = listItems(this.activeList(), this.st.watchlists).filter((x) => !isSection(x));
+        const idx = items.indexOf(this.st.symbol);
+        if (idx < 0) return;
+        const next = k === 'ArrowUp' ? idx - 1 : idx + 1;
+        if (next >= 0 && next < items.length) this.setSymbol(items[next]);
       } else if (k === 'F' && e.shiftKey) {
         this.toggleFullscreen();
       } else if (/^[a-zA-Z0-9]$/.test(k) && !e.ctrlKey && !e.metaKey) {
