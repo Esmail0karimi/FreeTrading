@@ -1676,7 +1676,7 @@ export class App {
       const { base, quote } = pairLabel(symbol);
       const text = (a.message || `${base}/${quote} ${COND_LABEL[a.cond].toLowerCase()} {price}`).replace('{price}', fmtPrice(a.price));
       const stopSound = playSound(a.sound, a.volume, a.popup ? -1 : a.repeat);
-      if (a.popup) this.showAlertPopup(`${base}/${quote}`, text, stopSound);
+      if (a.popup) this.showAlertPopup(symbol, `${base}/${quote}`, text, stopSound);
       if (a.notify) notify('FreeTrading alert', text);
     }
     if (changed) {
@@ -1687,18 +1687,26 @@ export class App {
     }
   }
 
-  private showAlertPopup(symbol: string, message: string, stopSound: () => void) {
+  private showAlertPopup(fullSymbol: string, display: string, message: string, stopSound: () => void) {
     const stack = document.querySelector('.alert-popups') ?? h('div', { class: 'alert-popups', role: 'region', 'aria-label': 'Triggered alerts' });
     if (!stack.isConnected) document.body.append(stack);
     const card = h('section', { class: 'alert-popup', role: 'alertdialog', 'aria-live': 'assertive' },
       h('div', { class: 'alert-popup-kicker' }, 'Price alert triggered'),
-      h('strong', { class: 'alert-popup-symbol' }, symbol),
+      h('strong', { class: 'alert-popup-symbol' }, display),
       h('div', { class: 'alert-popup-message' }, message),
-      h('button', { class: 'btn primary alert-popup-ack', onclick: () => {
-        card.remove();
-        stopSound();
-        if (!stack.childElementCount) stack.remove();
-      } }, 'متوجه شدم، صدا را قطع کن'),
+      h('div', { class: 'alert-popup-actions' },
+        h('button', { class: 'btn primary alert-popup-ack', onclick: () => {
+          this.setSymbol(fullSymbol);
+          card.remove();
+          stopSound();
+          if (!stack.childElementCount) stack.remove();
+        } }, 'باز کردن چارت'),
+        h('button', { class: 'btn secondary alert-popup-ack', onclick: () => {
+          card.remove();
+          stopSound();
+          if (!stack.childElementCount) stack.remove();
+        } }, 'فقط صدا را قطع کن')
+      )
     );
     stack.append(card);
     card.querySelector('button')?.focus();
