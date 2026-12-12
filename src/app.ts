@@ -774,6 +774,9 @@ export class App {
         this.save();
         this.subscribeWatchlist();
       },
+      // internal rerenders (flags, sort, sections, list menu) must not leave us
+      // holding a detached list body — active highlight and live prices would stop updating
+      rendered: (body) => { this.wlBody = body; },
     };
   }
 
@@ -895,7 +898,7 @@ export class App {
     this.st.symbol = id;
     this.save();
     this.renderHeader();
-    if (this.rightTab === 'watchlist') this.updateWatchlistActive(id);
+    this.updateWatchlistActive(id);
     this.loadSymbol(true);
   }
 

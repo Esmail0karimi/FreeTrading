@@ -58,6 +58,8 @@ export interface WatchlistHost {
   openSymbol(id: string): void;
   openAddSymbol(): void;
   changed(): void;
+  /** Called on every (re)render with the live `.wl-list` body so the host never keeps a detached one. */
+  rendered?(body: HTMLElement): void;
 }
 
 let drag: { from: number; kind: 'row' | 'pill'; list: Watchlist | null } | null = null;
@@ -65,8 +67,11 @@ let drag: { from: number; kind: 'row' | 'pill'; list: Watchlist | null } | null 
 export function renderWatchlistPanel(rp: HTMLElement, host: WatchlistHost): HTMLElement {
   const list = host.lists().find((l) => l.id === host.activeId()) ?? host.lists()[0];
   const rerender = () => {
+    // keep the scroll position: a full rebuild would otherwise jump the list back to the top
+    const prev = rp.querySelector('.wl-list') as HTMLElement | null;
+    const scroll = prev?.scrollTop ?? 0;
     rp.innerHTML = '';
-    renderWatchlistPanel(rp, host);
+    renderWatchlistPanel(rp, host).scrollTop = scroll;
   };
   const flagColor = list.flagList ? FLAG_COLORS.find((c) => c.id === list.flagList)?.value : undefined;
   const nameBtn = h('button', { class: 'wl-name', title: 'Switch watchlist', onclick: () => openListMenu(nameBtn, host, () => rerender()) },
@@ -120,6 +125,7 @@ export function renderWatchlistPanel(rp: HTMLElement, host: WatchlistHost): HTML
       body.append(row);
     }
     rp.append(head, ...(starsRow ? [starsRow] : []), cols, body);
+    host.rendered?.(body);
     return body;
   }
 
@@ -241,6 +247,7 @@ export function renderWatchlistPanel(rp: HTMLElement, host: WatchlistHost): HTML
   });
   if (!list.items.length) body.append(h('div', { class: 'search-empty' }, 'This watchlist is empty. Click + to add symbols.'));
   rp.append(head, ...(starsRow ? [starsRow] : []), cols, body);
+  host.rendered?.(body);
   return body;
 }
 
