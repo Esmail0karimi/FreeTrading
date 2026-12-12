@@ -682,6 +682,17 @@ body.dragging-fav * {
 }
 .wl-row.active {
   background: var(--active-bg);
+  box-shadow: inset 2px 0 0 #ffd600, 0 0 10px rgba(255, 214, 0, 0.8);
+  outline: none;
+  /* Prevent auto-scroll when becoming active */
+  scroll-margin: 0;
+  /* Ensure smooth transition */
+  transition: background 0.15s ease, box-shadow 0.15s ease;
+}
+
+/* Prevent auto-scroll when active class is toggled */
+.wl-list {
+  scroll-behavior: auto; /* let JS control scrolling if needed */
 }
 .wl-sym {
   display: flex;
